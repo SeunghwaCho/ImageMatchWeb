@@ -1,6 +1,6 @@
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
-import { BoardProfile, ITEM_TILES } from './BoardProfile';
+import { BoardProfile } from './BoardProfile';
 import { GameStateValue } from './GameState';
 import { Mahjong } from './Mahjong';
 
@@ -18,11 +18,14 @@ export type GameAction =
 export interface Tile { x: number; y: number; type: number }
 
 export type GameEvent =
-  /** 짝을 지웠다. items 는 그 가운데 아이템 타일의 번호. cleared 면 판이 비었다(finish 를 부를 차례). */
-  | { t: 'matched'; x: number; y: number; blocks: Tile[]; items: number[]; cleared: boolean }
+  /** 짝을 지웠다. gain 은 실제로 는 만큼. cleared 면 판이 비었다(finish 를 부를 차례). */
+  | {
+    t: 'matched'; x: number; y: number; blocks: Tile[]; cleared: boolean;
+    scoreGain: number; timeGain: number; hintGain: number;
+  }
   | { t: 'missed'; x: number; y: number }
-  /** 막힌 판을 다시 놓았다. nanhee 면 난희 타일이 나왔다. */
-  | { t: 'reshuffled'; nanhee: boolean }
+  /** 막힌 판을 다시 놓았다. before 는 짝만 지운 그 전의 판. nanhee 면 난희 타일이 나왔다. */
+  | { t: 'reshuffled'; nanhee: boolean; before: number[][] }
   | { t: 'hint'; shown: boolean }
   | { t: 'timeLow'; time: number }
   | { t: 'state'; state: GameStateValue };
@@ -99,6 +102,9 @@ export class GameSession {
     const expected = board.getBoard().map(row => [...row]);
     for (const b of blocks) expected[b.y][b.x] = 0;
     const nanheeBefore = this.hasNanhee();
+    const score = game.getScore();
+    const time = game.getTime();
+    const hints = game.getHintCount();
 
     game.removeBlock(x, y);
 
@@ -106,12 +112,14 @@ export class GameSession {
       ? [{ t: 'missed', x, y }]
       : [{
         t: 'matched', x, y, blocks,
-        items: blocks.map(b => b.type).filter(t => ITEM_TILES.includes(t)),
         cleared: game.isFinishGame(),
+        scoreGain: game.getScore() - score,
+        timeGain: game.getTime() - time,
+        hintGain: game.getHintCount() - hints,
       }];
     // 지운 짝 말고도 달라졌으면 막힌 판을 다시 놓은 것이다
     if (board.getBoard().some((row, j) => row.some((t, i) => t !== expected[j][i]))) {
-      events.push({ t: 'reshuffled', nanhee: !nanheeBefore && this.hasNanhee() });
+      events.push({ t: 'reshuffled', nanhee: !nanheeBefore && this.hasNanhee(), before: expected });
     }
     return events;
   }

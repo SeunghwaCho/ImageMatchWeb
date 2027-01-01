@@ -7,30 +7,27 @@ const localStorageMock: Record<string, string> = {};
   clear: () => { Object.keys(localStorageMock).forEach(k => delete localStorageMock[k]); },
 };
 
-// Mock AudioContext
-class MockOscillator {
+// Mock AudioContext: counts what is started
+let started: string[] = [];
+let contexts = 0;
+class MockNode {
   type = 'sine';
+  buffer: unknown = null;
   frequency = { value: 0 };
+  gain = { value: 1, setValueAtTime() {}, exponentialRampToValueAtTime() {} };
+  constructor(private kind = '') {}
   connect() { return this; }
-  start() {}
+  start() { started.push(this.kind); }
   stop() {}
 }
-
-class MockGain {
-  gain = {
-    value: 1,
-    setValueAtTime() {},
-    exponentialRampToValueAtTime() {},
-  };
-  connect() { return this; }
-}
-
 class MockAudioContext {
   state = 'running';
   currentTime = 0;
   destination = {};
-  createOscillator() { return new MockOscillator(); }
-  createGain() { return new MockGain(); }
+  constructor() { contexts++; }
+  createOscillator() { return new MockNode('tone'); }
+  createGain() { return new MockNode(); }
+  createBufferSource() { return new MockNode('file'); }
   resume() { return Promise.resolve(); }
 }
 
@@ -39,11 +36,14 @@ class MockAudioContext {
   AudioContext: MockAudioContext,
 };
 
-import { SoundManager } from '../audio/SoundManager';
+import { readdirSync } from 'fs';
+import { SOUND_NAMES, SoundManager } from '../audio/SoundManager';
 
 describe('SoundManager', () => {
   beforeEach(() => {
     localStorage.clear();
+    started = [];
+    contexts = 0;
   });
 
   test('initial state is not muted', () => {
@@ -74,63 +74,40 @@ describe('SoundManager', () => {
     expect(localStorage.getItem('imagematch_muted')).toBe('false');
   });
 
-  test('playMatch does not throw', () => {
-    const sm = new SoundManager();
-    expect(() => sm.playMatch()).not.toThrow();
+  test.each(SOUND_NAMES)('%s: 파일이 없으면 합성음으로 난다', (name) => {
+    new SoundManager().play(name);
+    expect(started.length).toBeGreaterThan(0);
+    expect(new Set(started)).toEqual(new Set(['tone']));
   });
 
-  test('playFail does not throw', () => {
+  test('음소거면 아무것도 만들지 않고, 풀면 다시 난다', () => {
     const sm = new SoundManager();
-    expect(() => sm.playFail()).not.toThrow();
+    sm.toggleMute();
+    sm.play('win');
+    expect([started.length, contexts]).toEqual([0, 0]);
+    sm.toggleMute();
+    sm.play('click');
+    expect(started).toEqual(['tone']);
   });
 
-  test('playClick does not throw', () => {
+  test('같은 소리를 한꺼번에 여러 번 내지 않는다', () => {
     const sm = new SoundManager();
-    expect(() => sm.playClick()).not.toThrow();
+    sm.play('click'); sm.play('click'); sm.play('pause');
+    expect(started.length).toBe(3); // click 1, pause 2
   });
 
-  test('playWin does not throw', () => {
+  test('파일을 읽은 뒤에는 파일로 나고, 못 읽은 것은 합성음으로 남는다', async () => {
+    const g = globalThis as any;
+    g.OfflineAudioContext = class { decodeAudioData() { return Promise.resolve({}); } };
+    g.fetch = (url: string) => Promise.resolve({ ok: !url.includes('miss'), arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)) });
     const sm = new SoundManager();
-    expect(() => sm.playWin()).not.toThrow();
+    await sm.load();
+    sm.play('win'); sm.play('miss');
+    expect(started).toEqual(['file', 'tone']);
+    delete g.OfflineAudioContext; delete g.fetch;
   });
 
-  test('playGameOver does not throw', () => {
-    const sm = new SoundManager();
-    expect(() => sm.playGameOver()).not.toThrow();
-  });
-
-  test('playTimerWarning does not throw', () => {
-    const sm = new SoundManager();
-    expect(() => sm.playTimerWarning()).not.toThrow();
-  });
-
-  test('playHint does not throw', () => {
-    const sm = new SoundManager();
-    expect(() => sm.playHint()).not.toThrow();
-  });
-
-  test('muted state prevents sound playback', () => {
-    const sm = new SoundManager();
-    sm.toggleMute(); // mute
-    // Should not throw and should not create AudioContext
-    expect(() => sm.playMatch()).not.toThrow();
-    expect(() => sm.playWin()).not.toThrow();
-  });
-
-  test('sound methods work after unmute', () => {
-    const sm = new SoundManager();
-    sm.toggleMute();  // mute
-    sm.toggleMute();  // unmute
-    expect(() => sm.playClick()).not.toThrow();
-  });
-
-  test('multiple rapid sound calls do not throw', () => {
-    const sm = new SoundManager();
-    expect(() => {
-      sm.playMatch();
-      sm.playClick();
-      sm.playHint();
-      sm.playWin();
-    }).not.toThrow();
+  test('모든 소리의 파일이 있다', () => {
+    expect(readdirSync('assets/sounds').sort()).toEqual(SOUND_NAMES.map(n => `${n}.wav`).sort());
   });
 });

@@ -27,22 +27,26 @@ describe('GameSession', () => {
     const s = playing([[0, 0, 5], [2, 0, 5]]);
     expect(s.finish()).toEqual([]);
     expect(s.dispatch({ type: 'REMOVE', x: 1, y: 0 })).toEqual([{
-      t: 'matched', x: 1, y: 0, items: [], cleared: true,
+      t: 'matched', x: 1, y: 0, cleared: true, scoreGain: 320, timeGain: 0, hintGain: 0,
       blocks: expect.arrayContaining([{ x: 0, y: 0, type: 5 }, { x: 2, y: 0, type: 5 }]),
     }]);
     expect(s.finish()).toEqual([{ t: 'state', state: GameStateType.END }]);
   });
 
-  test('아이템 타일을 알린다', () => {
-    const [e] = playing([[0, 0, 24], [2, 0, 24]]).dispatch({ type: 'REMOVE', x: 1, y: 0 });
-    expect(e).toMatchObject({ t: 'matched', items: [24, 24] });
+  test('실제로 는 시간과 힌트를 알린다', () => {
+    const s = playing([[0, 0, 2], [2, 0, 2]]);
+    const info = s.model.getGameInfo();
+    info.fromJSON({ ...info.toJSON(), time: 25 });
+    expect(s.dispatch({ type: 'REMOVE', x: 1, y: 0 })[0]).toMatchObject({ t: 'matched', timeGain: 35, hintGain: 2 });
   });
 
   test('막혀서 난희가 나오면 알린다', () => {
     const s = playing([[0, 0, 5], [2, 0, 5], [0, 5, 6], [1, 5, 6]]);
     const events = s.dispatch({ type: 'REMOVE', x: 1, y: 0 });
     expect(events.map(e => e.t)).toEqual(['matched', 'reshuffled']);
-    expect(events[1]).toEqual({ t: 'reshuffled', nanhee: true });
+    expect(events[1]).toMatchObject({ t: 'reshuffled', nanhee: true });
+    const { before } = events[1] as { before: number[][] };
+    expect(before.flat().filter(t => t)).toEqual([6, 6]);
   });
 
   test('막히지 않으면 reshuffled 가 없고, 틀리면 missed 이며 시간이 1 준다', () => {

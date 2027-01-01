@@ -21,6 +21,7 @@ cp index.html "$BUILD_DIR/"
 cp dist/bundle.js "$BUILD_DIR/"
 cp -r assets/blocks "$BUILD_DIR/assets/"
 cp -r assets/buttons "$BUILD_DIR/assets/"
+cp -r assets/sounds "$BUILD_DIR/assets/"
 
 # Update script path in build index.html (dist/bundle.js -> bundle.js)
 sed -i 's|dist/bundle.js|bundle.js|' "$BUILD_DIR/index.html"

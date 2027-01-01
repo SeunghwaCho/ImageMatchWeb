@@ -46,6 +46,9 @@ var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
 var Renderer = __require('ui/Renderer').Renderer;
 const NOTICE_MS = 2200;
+const COMMAND_SOUNDS = {
+    PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', CHALLENGE: 'click', WIN_CONTINUE: 'click',
+};
 class App {
     constructor(canvas) {
         this.session = new GameSession();
@@ -84,6 +87,7 @@ class App {
         window.addEventListener('beforeunload', () => this.saveGame());
     }
     async init() {
+        this.sound.load();
         try {
             const assets = new AssetGenerator(50);
             await assets.loadImages();
@@ -113,8 +117,9 @@ class App {
             this.showNotice(cmd.text);
         }
         else {
-            if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT')
-                this.sound.playClick();
+            const sound = COMMAND_SOUNDS[cmd.type];
+            if (sound)
+                this.sound.play(sound);
             this.handleEvents(this.session.dispatch(cmd));
         }
         this.render();
@@ -137,7 +142,12 @@ class App {
         for (const e of events) {
             switch (e.t) {
                 case 'matched':
-                    this.sound.playMatch();
+                    this.sound.play('hit_2');
+                    this.sound.play('combo_1', 0.03);
+                    if (e.timeGain > e.blocks.length)
+                        this.sound.play('item_time', 0.12);
+                    if (e.hintGain > 0)
+                        this.sound.play('item_hint', 0.12);
                     this.input.blocked = true;
                     this.matchAnimation.start(e.x, e.y, e.blocks, () => this.render(), () => {
                         this.input.blocked = false;
@@ -146,15 +156,16 @@ class App {
                     });
                     break;
                 case 'missed':
-                    this.sound.playFail();
+                    this.sound.play('miss');
                     break;
                 case 'hint':
-                    this.sound.playHint();
+                    this.sound.play('hint');
                     break;
                 case 'timeLow':
-                    this.sound.playTimerWarning();
+                    this.sound.play('tick');
                     break;
                 case 'reshuffled':
+                    this.sound.play(e.nanhee ? 'nanhee' : 'reshuffle', 0.2);
                     break;
                 case 'state':
                     if (e.state === GameStateType.PLAY)
@@ -162,9 +173,9 @@ class App {
                     else
                         this.timer.stop();
                     if (e.state === GameStateType.END)
-                        this.sound.playWin();
+                        this.sound.play('win');
                     if (e.state === GameStateType.GAMEOVER)
-                        this.sound.playGameOver();
+                        this.sound.play('gameover');
                     this.saveGame();
                     break;
             }
@@ -208,6 +219,7 @@ class App {
 }
 //# sourceMappingURL=App.js.map
   try { exports.NOTICE_MS = NOTICE_MS; } catch(e) {}
+  try { exports.COMMAND_SOUNDS = COMMAND_SOUNDS; } catch(e) {}
   try { exports.App = App; } catch(e) {}
 };
 
@@ -268,20 +280,103 @@ class SecondTimer {
 
 // --- audio/SoundManager.js ---
 __modules['audio/SoundManager'] = function(exports) {
+// 효과음. gamemaker 로 만든 WAV(assets/sounds)를 쓰고, 아직 못 읽었거나 없으면 짧은 합성음으로 대신한다.
+const SOUNDS = {
+    cursor: { volume: 0.18, fallback: [{ freq: 1000, duration: 0.03, volume: 0.04 }] },
+    click: { volume: 0.5, fallback: [{ freq: 800, duration: 0.04, volume: 0.08 }] },
+    start: { volume: 0.5, fallback: [{ freq: 784, duration: 0.1 }, { freq: 1047, duration: 0.2, delay: 0.09 }] },
+    pause: { volume: 0.4, fallback: [{ freq: 494, duration: 0.05 }, { freq: 330, duration: 0.1, delay: 0.05 }] },
+    hit_1: { volume: 0.55, fallback: [{ freq: 160, duration: 0.08, type: 'triangle' }] },
+    hit_2: { volume: 0.55, fallback: [{ freq: 150, duration: 0.1, type: 'triangle' }] },
+    hit_3: { volume: 0.55, fallback: [{ freq: 130, duration: 0.14, type: 'triangle', volume: 0.2 }] },
+    combo_1: { volume: 0.5, fallback: [{ freq: 1047, duration: 0.2 }] },
+    combo_2: { volume: 0.5, fallback: [{ freq: 1175, duration: 0.2 }] },
+    combo_3: { volume: 0.5, fallback: [{ freq: 1319, duration: 0.2 }] },
+    combo_4: { volume: 0.5, fallback: [{ freq: 1568, duration: 0.2 }] },
+    combo_5: { volume: 0.55, fallback: [{ freq: 1760, duration: 0.25 }] },
+    miss: { volume: 0.25, fallback: [{ freq: 180, duration: 0.15, type: 'triangle', volume: 0.12 }] },
+    hint: {
+        volume: 0.45,
+        fallback: [
+            { freq: 1200, duration: 0.08, volume: 0.08 }, { freq: 1600, duration: 0.08, volume: 0.06, delay: 0.06 },
+            { freq: 2000, duration: 0.1, volume: 0.04, delay: 0.12 },
+        ],
+    },
+    item_time: { volume: 0.4, fallback: [{ freq: 660, duration: 0.1 }, { freq: 1320, duration: 0.2, delay: 0.1 }] },
+    item_hint: { volume: 0.45, fallback: [{ freq: 1568, duration: 0.1 }, { freq: 2350, duration: 0.2, delay: 0.1 }] },
+    reshuffle: { volume: 0.5, fallback: [{ freq: 300, duration: 0.1 }, { freq: 500, duration: 0.1, delay: 0.08 }] },
+    nanhee: { volume: 0.6, fallback: [{ freq: 659, duration: 0.2 }, { freq: 1319, duration: 0.4, delay: 0.2 }] },
+    tick: { volume: 0.5, fallback: [{ freq: 880, duration: 0.08, type: 'square', volume: 0.06 }] },
+    win: {
+        volume: 0.55,
+        fallback: [
+            { freq: 523, duration: 0.15 }, { freq: 659, duration: 0.15, delay: 0.12 },
+            { freq: 784, duration: 0.15, delay: 0.24 }, { freq: 1047, duration: 0.3, volume: 0.18, delay: 0.36 },
+        ],
+    },
+    gameover: {
+        volume: 0.55,
+        fallback: [
+            { freq: 440, duration: 0.25, volume: 0.12 }, { freq: 370, duration: 0.25, volume: 0.12, delay: 0.2 },
+            { freq: 330, duration: 0.25, volume: 0.12, delay: 0.4 }, { freq: 262, duration: 0.5, type: 'triangle', volume: 0.1, delay: 0.6 },
+        ],
+    },
+};
+const SOUND_NAMES = Object.keys(SOUNDS);
+/** 같은 소리는 이 안에 다시 나지 않는다(초). */
+const REPEAT_GUARD = 0.04;
+const MUTE_KEY = 'imagematch_muted';
 class SoundManager {
     constructor() {
         this.ctx = null;
-        this._muted = false;
-        const saved = localStorage.getItem('imagematch_muted');
-        if (saved === 'true')
-            this._muted = true;
+        this._muted = localStorage.getItem(MUTE_KEY) === 'true';
+        this.buffers = new Map();
+        this.lastAt = new Map();
     }
-    get muted() {
-        return this._muted;
-    }
+    get muted() { return this._muted; }
     toggleMute() {
         this._muted = !this._muted;
-        localStorage.setItem('imagematch_muted', String(this._muted));
+        localStorage.setItem(MUTE_KEY, String(this._muted));
+    }
+    /** 소리 파일을 읽어 둔다. 못 읽은 것은 합성음이 대신하므로 기다리지 않아도 된다. */
+    async load(base = 'assets/sounds/') {
+        if (typeof OfflineAudioContext === 'undefined')
+            return;
+        // Decoding here does not need the user gesture a real AudioContext waits for
+        const decoder = new OfflineAudioContext(1, 1, 44100);
+        await Promise.all(SOUND_NAMES.map(async (name) => {
+            try {
+                const res = await fetch(`${base}${name}.wav`);
+                if (res.ok)
+                    this.buffers.set(name, await decoder.decodeAudioData(await res.arrayBuffer()));
+            }
+            catch {
+                // file:// or offline: keep the tones
+            }
+        }));
+    }
+    play(name, delay = 0) {
+        const ctx = this.getCtx();
+        if (!ctx)
+            return;
+        const at = ctx.currentTime + delay;
+        if (at - (this.lastAt.get(name) ?? -1) < REPEAT_GUARD)
+            return;
+        this.lastAt.set(name, at);
+        const sound = SOUNDS[name];
+        const buffer = this.buffers.get(name);
+        if (!buffer) {
+            for (const tone of sound.fallback)
+                this.playTone(ctx, tone, at);
+            return;
+        }
+        const source = ctx.createBufferSource();
+        const gain = ctx.createGain();
+        source.buffer = buffer;
+        gain.gain.value = sound.volume;
+        source.connect(gain);
+        gain.connect(ctx.destination);
+        source.start(at);
     }
     getCtx() {
         if (this._muted)
@@ -294,65 +389,29 @@ class SoundManager {
                 return null;
             }
         }
-        if (this.ctx.state === 'suspended') {
+        if (this.ctx.state === 'suspended')
             this.ctx.resume();
-        }
         return this.ctx;
     }
-    playTone(freq, duration, type = 'sine', volume = 0.15, delay = 0) {
-        const ctx = this.getCtx();
-        if (!ctx)
-            return;
+    playTone(ctx, t, at) {
+        const start = at + (t.delay ?? 0);
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = type;
-        osc.frequency.value = freq;
-        gain.gain.setValueAtTime(volume, ctx.currentTime + delay);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+        osc.type = t.type ?? 'sine';
+        osc.frequency.value = t.freq;
+        gain.gain.setValueAtTime(t.volume ?? 0.15, start);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + t.duration);
         osc.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + duration);
-    }
-    /** Two ascending tones - match found */
-    playMatch() {
-        this.playTone(523, 0.12, 'sine', 0.15, 0);
-        this.playTone(659, 0.15, 'sine', 0.15, 0.08);
-    }
-    /** Short low bump - no match / invalid click */
-    playFail() {
-        this.playTone(180, 0.15, 'triangle', 0.12);
-    }
-    /** Quick click sound */
-    playClick() {
-        this.playTone(800, 0.04, 'sine', 0.08);
-    }
-    /** Ascending arpeggio - stage clear */
-    playWin() {
-        this.playTone(523, 0.15, 'sine', 0.15, 0);
-        this.playTone(659, 0.15, 'sine', 0.15, 0.12);
-        this.playTone(784, 0.15, 'sine', 0.15, 0.24);
-        this.playTone(1047, 0.3, 'sine', 0.18, 0.36);
-    }
-    /** Descending tones - game over */
-    playGameOver() {
-        this.playTone(440, 0.25, 'sine', 0.12, 0);
-        this.playTone(370, 0.25, 'sine', 0.12, 0.2);
-        this.playTone(330, 0.25, 'sine', 0.12, 0.4);
-        this.playTone(262, 0.5, 'triangle', 0.1, 0.6);
-    }
-    /** Short urgent beep - timer warning */
-    playTimerWarning() {
-        this.playTone(880, 0.08, 'square', 0.06);
-    }
-    /** Sparkle shimmer - hint used */
-    playHint() {
-        this.playTone(1200, 0.08, 'sine', 0.08, 0);
-        this.playTone(1600, 0.08, 'sine', 0.06, 0.06);
-        this.playTone(2000, 0.1, 'sine', 0.04, 0.12);
+        osc.start(start);
+        osc.stop(start + t.duration);
     }
 }
 //# sourceMappingURL=SoundManager.js.map
+  try { exports.SOUNDS = SOUNDS; } catch(e) {}
+  try { exports.SOUND_NAMES = SOUND_NAMES; } catch(e) {}
+  try { exports.REPEAT_GUARD = REPEAT_GUARD; } catch(e) {}
+  try { exports.MUTE_KEY = MUTE_KEY; } catch(e) {}
   try { exports.SoundManager = SoundManager; } catch(e) {}
 };
 
@@ -432,7 +491,6 @@ __modules['game/GameSession'] = function(exports) {
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
-var ITEM_TILES = __require('game/BoardProfile').ITEM_TILES;
 var Mahjong = __require('game/Mahjong').Mahjong;
 const TIME_LOW = 5;
 class GameSession {
@@ -500,17 +558,22 @@ class GameSession {
         for (const b of blocks)
             expected[b.y][b.x] = 0;
         const nanheeBefore = this.hasNanhee();
+        const score = game.getScore();
+        const time = game.getTime();
+        const hints = game.getHintCount();
         game.removeBlock(x, y);
         const events = blocks.length === 0
             ? [{ t: 'missed', x, y }]
             : [{
                     t: 'matched', x, y, blocks,
-                    items: blocks.map(b => b.type).filter(t => ITEM_TILES.includes(t)),
                     cleared: game.isFinishGame(),
+                    scoreGain: game.getScore() - score,
+                    timeGain: game.getTime() - time,
+                    hintGain: game.getHintCount() - hints,
                 }];
         // 지운 짝 말고도 달라졌으면 막힌 판을 다시 놓은 것이다
         if (board.getBoard().some((row, j) => row.some((t, i) => t !== expected[j][i]))) {
-            events.push({ t: 'reshuffled', nanhee: !nanheeBefore && this.hasNanhee() });
+            events.push({ t: 'reshuffled', nanhee: !nanheeBefore && this.hasNanhee(), before: expected });
         }
         return events;
     }

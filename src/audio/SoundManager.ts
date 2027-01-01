@@ -1,19 +1,105 @@
+// 효과음. gamemaker 로 만든 WAV(assets/sounds)를 쓰고, 아직 못 읽었거나 없으면 짧은 합성음으로 대신한다.
+
+interface Tone { freq: number; duration: number; type?: OscillatorType; volume?: number; delay?: number }
+interface Sound { volume: number; fallback: Tone[] }
+
+const SOUNDS = {
+  cursor: { volume: 0.18, fallback: [{ freq: 1000, duration: 0.03, volume: 0.04 }] },
+  click: { volume: 0.5, fallback: [{ freq: 800, duration: 0.04, volume: 0.08 }] },
+  start: { volume: 0.5, fallback: [{ freq: 784, duration: 0.1 }, { freq: 1047, duration: 0.2, delay: 0.09 }] },
+  pause: { volume: 0.4, fallback: [{ freq: 494, duration: 0.05 }, { freq: 330, duration: 0.1, delay: 0.05 }] },
+  hit_1: { volume: 0.55, fallback: [{ freq: 160, duration: 0.08, type: 'triangle' }] },
+  hit_2: { volume: 0.55, fallback: [{ freq: 150, duration: 0.1, type: 'triangle' }] },
+  hit_3: { volume: 0.55, fallback: [{ freq: 130, duration: 0.14, type: 'triangle', volume: 0.2 }] },
+  combo_1: { volume: 0.5, fallback: [{ freq: 1047, duration: 0.2 }] },
+  combo_2: { volume: 0.5, fallback: [{ freq: 1175, duration: 0.2 }] },
+  combo_3: { volume: 0.5, fallback: [{ freq: 1319, duration: 0.2 }] },
+  combo_4: { volume: 0.5, fallback: [{ freq: 1568, duration: 0.2 }] },
+  combo_5: { volume: 0.55, fallback: [{ freq: 1760, duration: 0.25 }] },
+  miss: { volume: 0.25, fallback: [{ freq: 180, duration: 0.15, type: 'triangle', volume: 0.12 }] },
+  hint: {
+    volume: 0.45,
+    fallback: [
+      { freq: 1200, duration: 0.08, volume: 0.08 }, { freq: 1600, duration: 0.08, volume: 0.06, delay: 0.06 },
+      { freq: 2000, duration: 0.1, volume: 0.04, delay: 0.12 },
+    ],
+  },
+  item_time: { volume: 0.4, fallback: [{ freq: 660, duration: 0.1 }, { freq: 1320, duration: 0.2, delay: 0.1 }] },
+  item_hint: { volume: 0.45, fallback: [{ freq: 1568, duration: 0.1 }, { freq: 2350, duration: 0.2, delay: 0.1 }] },
+  reshuffle: { volume: 0.5, fallback: [{ freq: 300, duration: 0.1 }, { freq: 500, duration: 0.1, delay: 0.08 }] },
+  nanhee: { volume: 0.6, fallback: [{ freq: 659, duration: 0.2 }, { freq: 1319, duration: 0.4, delay: 0.2 }] },
+  tick: { volume: 0.5, fallback: [{ freq: 880, duration: 0.08, type: 'square', volume: 0.06 }] },
+  win: {
+    volume: 0.55,
+    fallback: [
+      { freq: 523, duration: 0.15 }, { freq: 659, duration: 0.15, delay: 0.12 },
+      { freq: 784, duration: 0.15, delay: 0.24 }, { freq: 1047, duration: 0.3, volume: 0.18, delay: 0.36 },
+    ],
+  },
+  gameover: {
+    volume: 0.55,
+    fallback: [
+      { freq: 440, duration: 0.25, volume: 0.12 }, { freq: 370, duration: 0.25, volume: 0.12, delay: 0.2 },
+      { freq: 330, duration: 0.25, volume: 0.12, delay: 0.4 }, { freq: 262, duration: 0.5, type: 'triangle', volume: 0.1, delay: 0.6 },
+    ],
+  },
+} satisfies Record<string, Sound>;
+
+export type SoundName = keyof typeof SOUNDS;
+export const SOUND_NAMES = Object.keys(SOUNDS) as SoundName[];
+
+/** 같은 소리는 이 안에 다시 나지 않는다(초). */
+const REPEAT_GUARD = 0.04;
+const MUTE_KEY = 'imagematch_muted';
+
 export class SoundManager {
   private ctx: AudioContext | null = null;
-  private _muted: boolean = false;
+  private _muted: boolean = localStorage.getItem(MUTE_KEY) === 'true';
+  private buffers = new Map<SoundName, AudioBuffer>();
+  private lastAt = new Map<SoundName, number>();
 
-  constructor() {
-    const saved = localStorage.getItem('imagematch_muted');
-    if (saved === 'true') this._muted = true;
-  }
-
-  get muted(): boolean {
-    return this._muted;
-  }
+  get muted(): boolean { return this._muted; }
 
   toggleMute(): void {
     this._muted = !this._muted;
-    localStorage.setItem('imagematch_muted', String(this._muted));
+    localStorage.setItem(MUTE_KEY, String(this._muted));
+  }
+
+  /** 소리 파일을 읽어 둔다. 못 읽은 것은 합성음이 대신하므로 기다리지 않아도 된다. */
+  async load(base = 'assets/sounds/'): Promise<void> {
+    if (typeof OfflineAudioContext === 'undefined') return;
+    // Decoding here does not need the user gesture a real AudioContext waits for
+    const decoder = new OfflineAudioContext(1, 1, 44100);
+    await Promise.all(SOUND_NAMES.map(async (name) => {
+      try {
+        const res = await fetch(`${base}${name}.wav`);
+        if (res.ok) this.buffers.set(name, await decoder.decodeAudioData(await res.arrayBuffer()));
+      } catch {
+        // file:// or offline: keep the tones
+      }
+    }));
+  }
+
+  play(name: SoundName, delay = 0): void {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const at = ctx.currentTime + delay;
+    if (at - (this.lastAt.get(name) ?? -1) < REPEAT_GUARD) return;
+    this.lastAt.set(name, at);
+
+    const sound: Sound = SOUNDS[name];
+    const buffer = this.buffers.get(name);
+    if (!buffer) {
+      for (const tone of sound.fallback) this.playTone(ctx, tone, at);
+      return;
+    }
+    const source = ctx.createBufferSource();
+    const gain = ctx.createGain();
+    source.buffer = buffer;
+    gain.gain.value = sound.volume;
+    source.connect(gain);
+    gain.connect(ctx.destination);
+    source.start(at);
   }
 
   private getCtx(): AudioContext | null {
@@ -25,70 +111,21 @@ export class SoundManager {
         return null;
       }
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
-    }
+    if (this.ctx.state === 'suspended') this.ctx.resume();
     return this.ctx;
   }
 
-  private playTone(freq: number, duration: number, type: OscillatorType = 'sine',
-                   volume: number = 0.15, delay: number = 0): void {
-    const ctx = this.getCtx();
-    if (!ctx) return;
-
+  private playTone(ctx: AudioContext, t: Tone, at: number): void {
+    const start = at + (t.delay ?? 0);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = type;
-    osc.frequency.value = freq;
-    gain.gain.setValueAtTime(volume, ctx.currentTime + delay);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+    osc.type = t.type ?? 'sine';
+    osc.frequency.value = t.freq;
+    gain.gain.setValueAtTime(t.volume ?? 0.15, start);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + t.duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.start(ctx.currentTime + delay);
-    osc.stop(ctx.currentTime + delay + duration);
-  }
-
-  /** Two ascending tones - match found */
-  playMatch(): void {
-    this.playTone(523, 0.12, 'sine', 0.15, 0);
-    this.playTone(659, 0.15, 'sine', 0.15, 0.08);
-  }
-
-  /** Short low bump - no match / invalid click */
-  playFail(): void {
-    this.playTone(180, 0.15, 'triangle', 0.12);
-  }
-
-  /** Quick click sound */
-  playClick(): void {
-    this.playTone(800, 0.04, 'sine', 0.08);
-  }
-
-  /** Ascending arpeggio - stage clear */
-  playWin(): void {
-    this.playTone(523, 0.15, 'sine', 0.15, 0);
-    this.playTone(659, 0.15, 'sine', 0.15, 0.12);
-    this.playTone(784, 0.15, 'sine', 0.15, 0.24);
-    this.playTone(1047, 0.3, 'sine', 0.18, 0.36);
-  }
-
-  /** Descending tones - game over */
-  playGameOver(): void {
-    this.playTone(440, 0.25, 'sine', 0.12, 0);
-    this.playTone(370, 0.25, 'sine', 0.12, 0.2);
-    this.playTone(330, 0.25, 'sine', 0.12, 0.4);
-    this.playTone(262, 0.5, 'triangle', 0.1, 0.6);
-  }
-
-  /** Short urgent beep - timer warning */
-  playTimerWarning(): void {
-    this.playTone(880, 0.08, 'square', 0.06);
-  }
-
-  /** Sparkle shimmer - hint used */
-  playHint(): void {
-    this.playTone(1200, 0.08, 'sine', 0.08, 0);
-    this.playTone(1600, 0.08, 'sine', 0.06, 0.06);
-    this.playTone(2000, 0.1, 'sine', 0.04, 0.12);
+    osc.start(start);
+    osc.stop(start + t.duration);
   }
 }

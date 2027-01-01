@@ -1,7 +1,7 @@
 // 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
 import { MatchAnimation } from './app/MatchAnimation';
 import { SecondTimer } from './app/SecondTimer';
-import { SoundManager } from './audio/SoundManager';
+import { SoundManager, SoundName } from './audio/SoundManager';
 import { CanvasDisplay, Display } from './display/Display';
 import { BoardProfile } from './game/BoardProfile';
 import { GameEvent, GameSession } from './game/GameSession';
@@ -18,6 +18,9 @@ import { Layout, buttonsFor, computeLayout } from './ui/Layout';
 import { Renderer } from './ui/Renderer';
 
 const NOTICE_MS = 2200;
+const COMMAND_SOUNDS: Partial<Record<AppCommand['type'], SoundName>> = {
+  PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', CHALLENGE: 'click', WIN_CONTINUE: 'click',
+};
 
 export class App {
   private session = new GameSession();
@@ -63,6 +66,7 @@ export class App {
   }
 
   private async init(): Promise<void> {
+    this.sound.load();
     try {
       const assets = new AssetGenerator(50);
       await assets.loadImages();
@@ -90,7 +94,8 @@ export class App {
     } else if (cmd.type === 'NOTICE') {
       this.showNotice(cmd.text);
     } else {
-      if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT') this.sound.playClick();
+      const sound = COMMAND_SOUNDS[cmd.type];
+      if (sound) this.sound.play(sound);
       this.handleEvents(this.session.dispatch(cmd));
     }
     this.render();
@@ -115,7 +120,10 @@ export class App {
     for (const e of events) {
       switch (e.t) {
         case 'matched':
-          this.sound.playMatch();
+          this.sound.play('hit_2');
+          this.sound.play('combo_1', 0.03);
+          if (e.timeGain > e.blocks.length) this.sound.play('item_time', 0.12);
+          if (e.hintGain > 0) this.sound.play('item_hint', 0.12);
           this.input.blocked = true;
           this.matchAnimation.start(e.x, e.y, e.blocks, () => this.render(), () => {
             this.input.blocked = false;
@@ -124,21 +132,22 @@ export class App {
           });
           break;
         case 'missed':
-          this.sound.playFail();
+          this.sound.play('miss');
           break;
         case 'hint':
-          this.sound.playHint();
+          this.sound.play('hint');
           break;
         case 'timeLow':
-          this.sound.playTimerWarning();
+          this.sound.play('tick');
           break;
         case 'reshuffled':
+          this.sound.play(e.nanhee ? 'nanhee' : 'reshuffle', 0.2);
           break;
         case 'state':
           if (e.state === GameStateType.PLAY) this.timer.start();
           else this.timer.stop();
-          if (e.state === GameStateType.END) this.sound.playWin();
-          if (e.state === GameStateType.GAMEOVER) this.sound.playGameOver();
+          if (e.state === GameStateType.END) this.sound.play('win');
+          if (e.state === GameStateType.GAMEOVER) this.sound.play('gameover');
           this.saveGame();
           break;
       }
