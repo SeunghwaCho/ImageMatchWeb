@@ -44,6 +44,8 @@ export const GAME_RULES = {
   pointsPerSecond: 5,
   /** 막힌 판에 타일이 이만큼 이하로 남았으면 난희 타일이 나온다. */
   nanheeAt: 10,
+  /** 막힌 판을 다시 섞을 때 남은 시간이 이 이하면 덤으로 넣는 한 쌍이 +15초 타일이다. */
+  rescueTime: 5,
 } as const;
 
 const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);

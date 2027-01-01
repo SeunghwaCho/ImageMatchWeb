@@ -835,6 +835,8 @@ const GAME_RULES = {
     pointsPerSecond: 5,
     /** 막힌 판에 타일이 이만큼 이하로 남았으면 난희 타일이 나온다. */
     nanheeAt: 10,
+    /** 막힌 판을 다시 섞을 때 남은 시간이 이 이하면 덤으로 넣는 한 쌍이 +15초 타일이다. */
+    rescueTime: 5,
 };
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 /** 아이템도 특수 그림도 아닌, 그림만 다른 타일 전부. */
@@ -1107,9 +1109,10 @@ class Mahjong {
     removeBlock(x, y) {
         if (this.currentState !== GameStateType.PLAY)
             return false;
+        const timeLeft = this.gameInfo.getTime(); // before the match adds to it
         const result = this.board.removeBlock(x, y);
         if (this.board.needShuffle()) {
-            this.board.shuffle();
+            this.board.shuffle(timeLeft);
         }
         if (result > 0) {
             this.gameInfo.addTick(result);
@@ -1126,7 +1129,7 @@ class Mahjong {
         if (this.currentState !== GameStateType.PLAY)
             return false;
         if (this.board.needShuffle()) {
-            this.board.shuffle();
+            this.board.shuffle(this.gameInfo.getTime());
         }
         if (this.gameInfo.getHint() < 1)
             return false;
@@ -1275,7 +1278,11 @@ class Board {
             blockType = this.EMPTY + 1;
         return this.insertBlockType(blockType);
     }
+    /** blockType 은 자리 번호다: 이번 판에 그 자리를 맡은 타일이 놓인다. */
     insertBlockType(blockType) {
+        return this.insertPair(blockType < this.imageList.length ? this.imageList[blockType] : blockType);
+    }
+    insertPair(tile) {
         const MAX_LOOPCOUNT = 100;
         let oneX = 0, oneY = 0, twoX = 0, twoY = 0;
         let loopCount = 0;
@@ -1294,9 +1301,8 @@ class Board {
         }
         if (loopCount >= MAX_LOOPCOUNT)
             return false;
-        const imageIndex = blockType < this.imageList.length ? this.imageList[blockType] : blockType;
-        this.board[oneY][oneX] = imageIndex;
-        this.board[twoY][twoX] = imageIndex;
+        this.board[oneY][oneX] = tile;
+        this.board[twoY][twoX] = tile;
         return true;
     }
     isClosedBlock(oneX, oneY, twoX, twoY) {
@@ -1377,7 +1383,8 @@ class Board {
     needShuffle() {
         return !this.isClear() && !this.isRemovable();
     }
-    shuffle() {
+    /** 막힌 판을 다시 놓는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
+    shuffle(timeLeft = Infinity) {
         const currentCount = this.blockCount;
         let maxCount = 100;
         if (currentCount <= GAME_RULES.nanheeAt) {
@@ -1386,13 +1393,14 @@ class Board {
         }
         while (!this.isRemovable() && maxCount > 0) {
             this.setStage(Math.floor(currentCount / 2));
-            this.addTimeIcon();
+            this.addExtraPair(timeLeft <= GAME_RULES.rescueTime);
             maxCount--;
         }
         return maxCount > 0;
     }
-    addTimeIcon() {
-        if (this.insertBlockType(BoardProfile.SMALL_TIMER)) {
+    /** 덤으로 한 쌍. 급할 때는 진짜 시간 타일, 아니면 이번 판의 그림 하나다. */
+    addExtraPair(rescue) {
+        if (rescue ? this.insertPair(BoardProfile.SMALL_TIMER) : this.insertBlockType(BoardProfile.SMALL_TIMER)) {
             this.blockCount += 2;
         }
     }
@@ -2263,8 +2271,8 @@ const HELP_PAGES = [
         ] },
     { title: '더 지울 게 없으면', blocks: [
             say('jihee_ask', '아무리 봐도 지울 수 있는 데가 없으면?'),
-            say('bohee_tip', '걱정 마. 정말로 막히면 게임이 알아서 판을 다시 섞어 줘.'),
-            say('bohee_happy', `그때 남은 그림이 ${R.nanheeAt}개 이하면 아주 특별한 그림 한 쌍이 나타나!`),
+            say('bohee_tip', `걱정 마. 정말로 막히면 게임이 알아서 판을 다시 섞어 줘. 그때 ${R.rescueTime}초 이하로 남아 있었으면 +${TILE_GAIN[SMALL_TIMER].time}초 그림도 넣어 줘!`),
+            say('bohee_happy', `남은 그림이 ${R.nanheeAt}개 이하면 아주 특별한 그림 한 쌍이 나타나!`),
             row(tile(NANHEE, '난희 그림\n막혔을 때만 나와')),
             say('jihee_good', '판에 난희가 나오면 거의 다 온 거구나!'),
         ] },

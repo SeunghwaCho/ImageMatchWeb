@@ -8,7 +8,7 @@ export interface IBoard {
   getHint(): Block | null;
   updateHint(): boolean;
   needShuffle(): boolean;
-  shuffle(): boolean;
+  shuffle(timeLeft?: number): boolean;
   isRemovable(): boolean;
   setStage(stage: number): void;
   getBlockCount(): number;
@@ -131,7 +131,12 @@ export class Board implements IBoard {
     return this.insertBlockType(blockType);
   }
 
+  /** blockType 은 자리 번호다: 이번 판에 그 자리를 맡은 타일이 놓인다. */
   private insertBlockType(blockType: number): boolean {
+    return this.insertPair(blockType < this.imageList.length ? this.imageList[blockType] : blockType);
+  }
+
+  private insertPair(tile: number): boolean {
     const MAX_LOOPCOUNT = 100;
     let oneX = 0, oneY = 0, twoX = 0, twoY = 0;
     let loopCount = 0;
@@ -153,9 +158,8 @@ export class Board implements IBoard {
 
     if (loopCount >= MAX_LOOPCOUNT) return false;
 
-    const imageIndex = blockType < this.imageList.length ? this.imageList[blockType] : blockType;
-    this.board[oneY][oneX] = imageIndex;
-    this.board[twoY][twoX] = imageIndex;
+    this.board[oneY][oneX] = tile;
+    this.board[twoY][twoX] = tile;
     return true;
   }
 
@@ -243,7 +247,8 @@ export class Board implements IBoard {
     return !this.isClear() && !this.isRemovable();
   }
 
-  shuffle(): boolean {
+  /** 막힌 판을 다시 놓는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
+  shuffle(timeLeft = Infinity): boolean {
     const currentCount = this.blockCount;
     let maxCount = 100;
 
@@ -254,15 +259,16 @@ export class Board implements IBoard {
 
     while (!this.isRemovable() && maxCount > 0) {
       this.setStage(Math.floor(currentCount / 2));
-      this.addTimeIcon();
+      this.addExtraPair(timeLeft <= GAME_RULES.rescueTime);
       maxCount--;
     }
 
     return maxCount > 0;
   }
 
-  private addTimeIcon(): void {
-    if (this.insertBlockType(BoardProfile.SMALL_TIMER)) {
+  /** 덤으로 한 쌍. 급할 때는 진짜 시간 타일, 아니면 이번 판의 그림 하나다. */
+  private addExtraPair(rescue: boolean): void {
+    if (rescue ? this.insertPair(BoardProfile.SMALL_TIMER) : this.insertBlockType(BoardProfile.SMALL_TIMER)) {
       this.blockCount += 2;
     }
   }

@@ -83,8 +83,8 @@ export const HELP_PAGES: readonly HelpPage[] = [
   ] },
   { title: '더 지울 게 없으면', blocks: [
     say('jihee_ask', '아무리 봐도 지울 수 있는 데가 없으면?'),
-    say('bohee_tip', '걱정 마. 정말로 막히면 게임이 알아서 판을 다시 섞어 줘.'),
-    say('bohee_happy', `그때 남은 그림이 ${R.nanheeAt}개 이하면 아주 특별한 그림 한 쌍이 나타나!`),
+    say('bohee_tip', `걱정 마. 정말로 막히면 게임이 알아서 판을 다시 섞어 줘. 그때 ${R.rescueTime}초 이하로 남아 있었으면 +${TILE_GAIN[SMALL_TIMER].time}초 그림도 넣어 줘!`),
+    say('bohee_happy', `남은 그림이 ${R.nanheeAt}개 이하면 아주 특별한 그림 한 쌍이 나타나!`),
     row(tile(NANHEE, '난희 그림\n막혔을 때만 나와')),
     say('jihee_good', '판에 난희가 나오면 거의 다 온 거구나!'),
   ] },

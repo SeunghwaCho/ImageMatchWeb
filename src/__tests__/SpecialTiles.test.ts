@@ -43,6 +43,51 @@ describe('막힌 판', () => {
     }
   });
 
+  describe('다시 섞을 때의 +15초 타일', () => {
+    /** 남은 시간이 time 일 때 한 쌍을 지워, 타일 left 개가 남은 채 막히게 한다. */
+    function stuckAt(time: number, left = 12): Board {
+      const game = new Mahjong();
+      game.play();
+      const info = game.getGameInfo();
+      info.fromJSON({ ...info.toJSON(), time });
+      const rest = Array.from({ length: left }, (_, k): [number, number, number] => [k % 4, Math.floor(k / 4), (k % 4 + Math.floor(k / 4)) % 2 ? 5 : 6]);
+      put(game.getBoard(), [...rest, [5, 8, 9], [7, 8, 9]]);
+      expect(game.removeBlock(6, 8)).toBe(true);
+      return game.getBoard();
+    }
+
+    test.each([5, 1])('%i초 남았으면 반드시 한 쌍 이상 나온다', time => {
+      for (let i = 0; i < 100; i++) {
+        const board = stuckAt(time);
+        expect(count(board, BoardProfile.SMALL_TIMER)).toBeGreaterThanOrEqual(2);
+        expect(board.getBlockCount()).toBe(14);
+        expect(cells(board)).toHaveLength(14);
+        expect(board.isRemovable()).toBe(true);
+      }
+    });
+
+    test.each([6, 30])('%i초 남았으면 일부러 넣지 않는다', time => {
+      const without = Array.from({ length: 100 }, () => stuckAt(time)).filter(b => count(b, BoardProfile.SMALL_TIMER) === 0);
+      expect(without.length).toBeGreaterThan(50);
+    });
+
+    test('10개 이하면 5초 이하여도 전처럼 난희가 나온다', () => {
+      const board = stuckAt(3, 8);
+      expect(count(board, NANHEE)).toBe(2);
+      expect(board.getBlockCount()).toBe(8);
+    });
+
+    test('힌트를 눌러 섞일 때도 같다', () => {
+      const game = new Mahjong();
+      game.play();
+      const info = game.getGameInfo();
+      info.fromJSON({ ...info.toJSON(), time: 5 });
+      put(game.getBoard(), Array.from({ length: 12 }, (_, k): [number, number, number] => [k % 8, Math.floor(k / 8), k + 30]));
+      game.updateHint();
+      expect(count(game.getBoard(), BoardProfile.SMALL_TIMER)).toBeGreaterThanOrEqual(2);
+    });
+  });
+
   test('두는 중에 막히면 저절로 난희가 나온다', () => {
     const game = new Mahjong();
     game.play();

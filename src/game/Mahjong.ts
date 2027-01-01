@@ -152,10 +152,11 @@ export class Mahjong implements PlayStateCallback {
   removeBlock(x: number, y: number): boolean {
     if (this.currentState !== GameStateType.PLAY) return false;
 
+    const timeLeft = this.gameInfo.getTime(); // before the match adds to it
     const result = this.board.removeBlock(x, y);
 
     if (this.board.needShuffle()) {
-      this.board.shuffle();
+      this.board.shuffle(timeLeft);
     }
 
     if (result > 0) {
@@ -173,7 +174,7 @@ export class Mahjong implements PlayStateCallback {
     if (this.currentState !== GameStateType.PLAY) return false;
 
     if (this.board.needShuffle()) {
-      this.board.shuffle();
+      this.board.shuffle(this.gameInfo.getTime());
     }
 
     if (this.gameInfo.getHint() < 1) return false;
