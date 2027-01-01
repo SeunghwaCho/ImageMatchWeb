@@ -8,8 +8,19 @@
   <!-- 별 타일. 배포본이 파일 하나로 끝나도록 여기에 바로 적는다 -->
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='2' y='2' width='60' height='60' rx='12' fill='%23b9ad8c'/%3E%3Crect x='2' y='2' width='60' height='56' rx='12' fill='%23f4efe2'/%3E%3Crect x='6' y='6' width='52' height='48' rx='8' fill='%23404040'/%3E%3Cpolygon points='32.0,11.5 36.8,23.9 50.1,24.6 39.8,33.0 43.2,45.9 32.0,38.7 20.8,45.9 24.2,33.0 13.9,24.6 27.2,23.9' fill='%23ffd23c' stroke='%23ffd23c' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E">
   <meta name="theme-color" content="#0d352c">
-  <title>Image Match</title>
+  <title>Chobocho's ImageMatch</title>
   <style>
+    /* env() 를 그대로 두면 스크립트가 길이로 읽지 못하므로 길이로 등록한다 */
+    @property --safe-top { syntax: '<length>'; inherits: true; initial-value: 0px; }
+    @property --safe-right { syntax: '<length>'; inherits: true; initial-value: 0px; }
+    @property --safe-bottom { syntax: '<length>'; inherits: true; initial-value: 0px; }
+    @property --safe-left { syntax: '<length>'; inherits: true; initial-value: 0px; }
+    :root {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
+    }
     * {
       margin: 0;
       padding: 0;
@@ -25,8 +36,9 @@
       -webkit-user-select: none;
       user-select: none;
     }
-    canvas {
+    #gameCanvas {
       display: block;
+      position: absolute;
       width: 100vw;
       height: 100vh;
       height: 100dvh;

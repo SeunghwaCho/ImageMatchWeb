@@ -79,6 +79,15 @@ export class Mahjong implements PlayStateCallback {
     return true;
   }
 
+  /** 그 스테이지의 새 판을 시작 화면에 놓는다. 점수와 힌트는 그대로다. */
+  startAt(stage: number): boolean {
+    this.tryAgainFlag = false;
+    this.idle();
+    this.gameInfo.setStage(stage);
+    this.initGame();
+    return true;
+  }
+
   resumeGame(): boolean {
     this.tryAgainFlag = true;
     return this.idle();

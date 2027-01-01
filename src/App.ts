@@ -1,7 +1,12 @@
 // 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
 import { SecondTimer } from './app/SecondTimer';
 import { buzz } from './app/haptics';
+import { exitApp, inApp, legacyRecord, onAppBack } from './app/native';
 import { SoundManager, SoundName } from './audio/SoundManager';
+import { AddBox } from './character/AddBox';
+import { CharacterScreen } from './character/CharacterScreen';
+import { FaceArt } from './character/FaceArt';
+import { Mood, Roster, add, firstRoster, pick, pickedOne, readRoster, remove } from './character/roster';
 import { CanvasDisplay, Display } from './display/Display';
 import { Combo } from './fx/Combo';
 import { Effects } from './fx/Effects';
@@ -17,7 +22,7 @@ import { PointerDevice } from './input/devices/pointer';
 import { GameStorage } from './storage/GameStorage';
 import { SaveKeeper } from './storage/SaveKeeper';
 import { AssetGenerator } from './ui/AssetGenerator';
-import { Layout, buttonsFor, computeLayout } from './ui/Layout';
+import { Layout, buttonsFor, computeLayout, exitButtons } from './ui/Layout';
 import { Renderer } from './ui/Renderer';
 
 type Matched = Extract<GameEvent, { t: 'matched' }>;
@@ -25,6 +30,10 @@ type Reshuffled = Extract<GameEvent, { t: 'reshuffled' }>;
 
 const NOTICE_MS = 2200;
 const COMBO_SOUNDS: SoundName[] = ['combo_1', 'combo_2', 'combo_3', 'combo_4', 'combo_5'];
+/** 맞히거나 틀린 얼굴이 머무는 시간. */
+const MOOD_MS = 1100;
+/** 이만큼(초) 남으면 걱정스러운 얼굴이 된다. */
+const WORRY_TIME = 5;
 /** 마지막 짝이 터지는 것을 보여 준 뒤에 이긴 화면으로 간다. */
 const CLEAR_PAUSE_MS = 480;
 const COMMAND_SOUNDS: Partial<Record<AppCommand['type'], SoundName>> = {
@@ -33,7 +42,8 @@ const COMMAND_SOUNDS: Partial<Record<AppCommand['type'], SoundName>> = {
 
 export class App {
   private session = new GameSession();
-  private saves = new SaveKeeper(new GameStorage());
+  private storage = new GameStorage();
+  private saves = new SaveKeeper(this.storage);
   private sound = new SoundManager();
   private timer = new SecondTimer(() => this.onSecond());
   private reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -47,6 +57,14 @@ export class App {
     this.display.ctx.font = fontOf(px, bold);
     return this.display.ctx.measureText(text).width;
   });
+  private roster: Roster = firstRoster();
+  private characters = new CharacterScreen();
+  private addBox = new AddBox();
+  private faces = new FaceArt(() => this.render());
+  private mood: Mood | null = null;
+  private moodTimer = 0;
+  /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
+  private asking = false;
   private display: Display;
   private layout: Layout;
   private renderer: Renderer;
@@ -58,11 +76,12 @@ export class App {
   constructor(canvas: HTMLCanvasElement) {
     this.display = new CanvasDisplay(canvas);
     this.layout = computeLayout(this.display.width, this.display.height);
-    this.renderer = new Renderer(this.display);
+    this.renderer = new Renderer(this.display, this.faces, () => this.render());
     this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
     this.input.blocked = true; // until the saved game is restored
     this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
     this.watchPage();
+    onAppBack(() => this.goBack());
     this.init();
   }
 
@@ -93,7 +112,13 @@ export class App {
     } catch {
       // Keep the default renderer with fallback assets
     }
+    await this.loadRoster();
     const result = await this.saves.restore((data) => this.session.restore(data));
+    const old = inApp() && result === 'none' ? legacyRecord(location.hash) : null;
+    if (old) {
+      this.session.adopt(old);
+      this.saveGame();
+    }
     if (result === 'unreadable' || result === 'unavailable') {
       console.error('Failed to load game:', result);
     }
@@ -102,9 +127,37 @@ export class App {
     this.render();
   }
 
+  /** 읽지 못했으면 이번에는 첫 사람으로 하고, 저장된 것은 건드리지 않는다. */
+  private async loadRoster(): Promise<void> {
+    try {
+      this.roster = readRoster(await this.storage.get('characters'));
+    } catch (e) {
+      console.error('Failed to load characters:', e);
+    }
+    this.faces.ready(pickedOne(this.roster));
+  }
+
+  /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
+  private goBack(): 'done' | 'exit' {
+    if (this.addBox.cancel()) return 'done';
+    if (this.asking) return 'exit';
+    if (this.help.isOpen) this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
+    else if (this.characters.isOpen) this.handleCommand({ type: 'CHARACTER', to: 'close' });
+    else if (this.session.state === GameStateType.PLAY) this.handleCommand({ type: 'PAUSE' });
+    else {
+      this.asking = true;
+      this.render();
+    }
+    return 'done';
+  }
+
   private view(): InputView {
+    const { width, height } = this.layout;
+    if (this.asking) return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout), back: { type: 'EXIT', to: 'stay' } };
+    if (this.characters.isOpen) {
+      return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height, this.roster), back: { type: 'CHARACTER', to: 'close' } };
+    }
     if (this.help.isOpen) {
-      const { width, height } = this.layout;
       return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
     }
     const { state, canChallenge } = this.session;
@@ -120,6 +173,11 @@ export class App {
       this.turnHelp(cmd.to);
     } else if (cmd.type === 'NOTICE') {
       this.showNotice(cmd.text);
+    } else if (cmd.type === 'CHARACTER') {
+      this.changeCharacter(cmd);
+    } else if (cmd.type === 'EXIT') {
+      if (cmd.to === 'leave') exitApp();
+      else this.asking = false;
     } else {
       const sound = COMMAND_SOUNDS[cmd.type];
       if (sound) this.sound.play(sound);
@@ -140,6 +198,44 @@ export class App {
     else if (to === 'next') this.help.turn(1, width, height);
     else if (to === 'prev') this.help.turn(-1, width, height);
     else this.help.go(to);
+  }
+
+  private changeCharacter(cmd: Extract<AppCommand, { type: 'CHARACTER' }>): void {
+    const erase = cmd.to === 'remove' && this.characters.armed;
+    this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
+    this.characters.armed = cmd.to === 'remove' && !erase;
+    if (cmd.to === 'open') this.characters.open();
+    else if (cmd.to === 'close') this.characters.close();
+    else if (cmd.to === 'pick') this.setRoster(pick(this.roster, cmd.id));
+    else if (erase) this.setRoster(remove(this.roster, this.roster.picked));
+    else if (cmd.to === 'add') {
+      this.input.blocked = true; // the keys belong to the box now
+      this.addBox.open((made) => {
+        this.input.blocked = false;
+        if (made) this.setRoster(add(this.roster, made.name, made.picture));
+        this.render();
+      });
+    }
+  }
+
+  private setRoster(next: Roster): void {
+    if (next === this.roster) return;
+    this.roster = next;
+    this.faces.ready(pickedOne(next));
+    this.storage.put('characters', next).catch((e) => {
+      console.error('Failed to save characters:', e);
+      this.showNotice('캐릭터를 저장하지 못했어요');
+      this.render();
+    });
+  }
+
+  private feel(mood: Mood): void {
+    this.mood = mood;
+    clearTimeout(this.moodTimer);
+    this.moodTimer = window.setTimeout(() => {
+      this.mood = null;
+      this.render();
+    }, MOOD_MS);
   }
 
   private showNotice(text: string): void {
@@ -166,6 +262,7 @@ export class App {
           break;
         case 'missed':
           this.combo.reset();
+          this.feel('sad');
           this.sound.play('miss');
           this.fx.refuse(now, e.x, e.y);
           this.fx.text(now, e.x, e.y, '-1초', '#ff8a80', 0.42);
@@ -222,6 +319,7 @@ export class App {
   private land(m: Matched, reshuffled?: Reshuffled): void {
     const now = performance.now();
     const combo = this.combo.hit(now);
+    this.feel('happy');
     const power = Math.min(3, Math.ceil(combo / 2) + (m.blocks.length > 2 ? 1 : 0));
     this.sound.play(power === 1 ? 'hit_1' : power === 2 ? 'hit_2' : 'hit_3');
     this.sound.play(COMBO_SOUNDS[Math.min(combo, COMBO_SOUNDS.length) - 1], 0.02);
@@ -314,6 +412,10 @@ export class App {
         cursor: this.input.cursorRect,
         help: this.help.isOpen ? this.help : null,
         notice: this.notice,
+        roster: this.roster,
+        mood: this.mood ?? (game.getTime() <= WORRY_TIME ? 'sad' : 'normal'),
+        characters: this.characters.isOpen ? this.characters : null,
+        asking: this.asking,
       });
       if (moving) this.render();
     });

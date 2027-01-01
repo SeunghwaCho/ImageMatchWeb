@@ -7,7 +7,10 @@ import { Effects } from '../fx/Effects';
 import { drawEffects } from '../fx/drawEffects';
 import { HelpArt, HelpBook } from '../help/HelpBook';
 import { FACES, Face } from '../help/pages';
-import { Button, Layout, Rect, computeLayout, menuHead } from './Layout';
+import { CharacterScreen } from '../character/CharacterScreen';
+import { FaceArt } from '../character/FaceArt';
+import { Mood, Roster, pickedOne } from '../character/roster';
+import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
 import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, roundRect, write } from './paint';
 
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
@@ -38,6 +41,12 @@ export interface RenderState {
   help: HelpBook | null;
   /** 잠깐 보이는 알림. */
   notice: string | null;
+  roster: Roster;
+  mood: Mood;
+  /** 펼친 캐릭터 고르기. */
+  characters: CharacterScreen | null;
+  /** 앱을 닫을지 묻는 중이다. */
+  asking: boolean;
 }
 
 export class Renderer {
@@ -51,7 +60,11 @@ export class Renderer {
     face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
   };
 
-  constructor(display: Display, assets?: AssetGenerator) {
+  private logo = new Image();
+
+  constructor(display: Display, private people: FaceArt, loaded: () => void, assets?: AssetGenerator) {
+    this.logo.onload = loaded;
+    this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
     this.ctx = display.ctx;
     this.assets = assets ?? new AssetGenerator(50);
     this.layout = computeLayout(display.width, display.height);
@@ -89,9 +102,13 @@ export class Renderer {
     ctx.fillStyle = FELT_DEEP;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    switch (renderState.help ? 0 : renderState.state) {
+    const { help, characters, asking } = renderState;
+    const covered = asking || help !== null || characters !== null;
+    switch (covered ? 0 : renderState.state) {
       case 0:
-        renderState.help?.draw(ctx, this.width, this.height, this.helpArt);
+        if (asking) this.drawExitScreen(renderState);
+        else if (help) help.draw(ctx, this.width, this.height, this.helpArt);
+        else characters?.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
         break;
       case 1: // IDLE
         this.drawIdleScreen(renderState);
@@ -116,7 +133,7 @@ export class Renderer {
       ctx.fill();
     }
     if (renderState.cursor) this.drawCursor(renderState.cursor);
-    if (!renderState.help) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
+    if (!covered) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
     if (renderState.notice) this.drawNotice(renderState.notice);
   }
 
@@ -242,7 +259,8 @@ export class Renderer {
     if (!wide) {
       const y = info.y + info.h * 0.5;
       const small = Math.max(12, bs * 0.3);
-      write(ctx, `스테이지 ${rs.stage}`, info.x, y, bs * 0.52, IVORY, 'left', 800, info.w * 0.5);
+      const face = playFace(this.layout);
+      write(ctx, `스테이지 ${rs.stage}`, face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
       write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
       write(ctx, `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
       const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
@@ -275,6 +293,8 @@ export class Renderer {
     this.drawBoard(rs);
     this.drawTimerBar(rs);
     this.drawInfo(rs);
+    const face = playFace(this.layout);
+    this.people.draw(this.ctx, pickedOne(rs.roster), rs.mood, face.x, face.y, face.w);
     for (const b of rs.buttons) this.drawPlayButton(b, rs);
   }
 
@@ -310,6 +330,12 @@ export class Renderer {
   private drawMenu(rs: RenderState): void {
     for (const b of rs.buttons) {
       const cy = paintKey(this.ctx, b.x, b.y, b.w, b.h, !!b.primary, this.isPressed(b, rs));
+      if (b.id === 'character') {
+        const me = pickedOne(rs.roster), s = b.h * 0.78;
+        this.people.draw(this.ctx, me, 'normal', b.x + b.h * 0.2, cy - s / 2, s);
+        write(this.ctx, `${b.text}: ${me.name}`, b.x + (b.w + b.h) / 2, cy + 1, b.h * 0.34, INK, 'center', 800, b.w - b.h * 1.5);
+        continue;
+      }
       write(this.ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
     }
   }
@@ -321,15 +347,38 @@ export class Renderer {
   /** 제목과 그 아래의 줄들. from 은 제목 자리에서 글이 시작되는 높이(0~1). */
   private drawHead(rs: RenderState, title: string, color: string, lines: [string, string][], from = 0.1): void {
     const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
-    const unit = Math.min(head.h * (0.94 - from) / (1.5 + lines.length * 0.85), this.width * 0.11);
-    const mid = this.width / 2;
+    const unit = Math.min(head.h * (0.94 - from) / (1.5 + lines.length * 0.85), head.w * 0.12, 64);
+    const mid = head.x + head.w / 2;
     write(this.ctx, title, mid, head.y + head.h * from + unit * 0.6, unit * 1.05, color, 'center', 900, head.w);
     lines.forEach(([text, c], i) => write(this.ctx, text, mid, head.y + head.h * from + unit * (1.7 + i * 0.8), Math.max(13, unit * 0.46), c, 'center', 600, head.w));
+  }
+
+  /** 메뉴의 그림 자리 가운데에 내 캐릭터를 그린다. 자리가 너무 좁으면 그리지 않는다. */
+  private drawMe(rs: RenderState, mood: Mood): void {
+    const p = menuPicture(rs.state as GameStateValue, this.layout, rs.buttons);
+    const s = Math.min(p.w, p.h);
+    if (s >= 48) this.people.draw(this.ctx, pickedOne(rs.roster), mood, p.x + (p.w - s) / 2, p.y + (p.h - s) / 2, s, mood === 'happy');
+  }
+
+  private drawLogo(rs: RenderState): void {
+    const img = this.logo;
+    if (!img.complete || img.naturalWidth === 0) return;
+    const p = menuPicture(rs.state as GameStateValue, this.layout, rs.buttons);
+    const k = Math.min(p.w / img.naturalWidth, p.h / img.naturalHeight);
+    const w = img.naturalWidth * k, h = img.naturalHeight * k;
+    this.ctx.drawImage(img, p.x + (p.w - w) / 2, p.y + (p.h - h) / 2, w, h);
+  }
+
+  private drawExitScreen(rs: RenderState): void {
+    this.drawMe({ ...rs, state: 0 }, 'sad');
+    this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [['하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+    this.drawMenu(rs);
   }
 
   private drawIdleScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawOverlay();
+    this.drawLogo(rs);
     this.drawRule(rs);
     this.drawHead(rs, `스테이지 ${rs.stage}`, IVORY, [['빈칸을 누르면 마주 보는 같은 그림이 사라져요', SOFT]], 0.46);
     this.drawMenu(rs);
@@ -341,7 +390,7 @@ export class Renderer {
     const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
     const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0) ?? 1);
     const s = Math.min(head.h * 0.4, head.w / 5.5);
-    const x = (this.width - s * 5) / 2, y = head.y;
+    const x = head.x + (head.w - s * 5) / 2, y = head.y;
     const mid = x + s * 2.5, cy = y + s / 2;
     for (const i of [1, 2, 3]) {
       roundRect(ctx, x + s * (i + 0.04), y + s * 0.04, s * 0.92, s * 0.92, s * 0.1);
@@ -363,6 +412,7 @@ export class Renderer {
   }
 
   private drawPauseScreen(rs: RenderState): void {
+    this.drawMe(rs, 'normal');
     this.drawHead(rs, '잠깐 멈춤', IVORY, [[`스테이지 ${rs.stage}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
     this.drawMenu(rs);
     write(this.ctx, `v${BoardProfile.versionName}`, this.width - 12, this.height - 14, 12, SOFT, 'right', 500);
@@ -371,12 +421,14 @@ export class Renderer {
   private drawEndScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawOverlay();
+    this.drawMe(rs, 'happy');
     this.drawHead(rs, `스테이지 ${rs.stage} 완료!`, GOLD, [[`점수 ${number(rs.score)}`, IVORY]]);
     this.drawMenu(rs);
   }
 
   private drawGameoverScreen(rs: RenderState): void {
     const best = rs.score > 0 && rs.score >= rs.highScore;
+    this.drawMe(rs, best ? 'happy' : 'sad');
     this.drawHead(rs, '게임 오버', IVORY, [
       [`스테이지 ${rs.stage}, 점수 ${number(rs.score)}`, GOLD],
       [best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],

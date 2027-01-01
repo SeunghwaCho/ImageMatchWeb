@@ -1,6 +1,7 @@
 // ── 말풍선 도움말 ─────────────────────────────────────────────────────────
 // 처음 하는 지희가 묻고 보희가 알려 준다. 도움말은 데이터다: 쪽마다 한마디(say), 그림 줄(row), 표(table)가 차례로 있다.
 // 배치와 그리기는 HelpBook.ts 가 한다. 숫자는 게임의 상수에서 가져오고, ○/✕ 는 진짜 규칙으로 확인한다(Help.test.ts).
+import { ADDED_MAX } from '../character/roster';
 import { COMBO_MS } from '../fx/Combo';
 import { BoardProfile, GAME_RULES as R, TILE_GAIN } from '../game/BoardProfile';
 
@@ -119,11 +120,18 @@ export const HELP_PAGES: readonly HelpPage[] = [
       ['도움말', 'F1', 'Back (Select)'],
     ),
   ] },
+  { title: '내 캐릭터', blocks: [
+    say('jihee_ask', '게임 화면에 있는 얼굴은 바꿀 수 있어?'),
+    say('bohee_tip', '응! 시작 화면에서 캐릭터를 누르면 열 명 가운데 고를 수 있어. 맞히면 웃고, 틀리면 슬퍼해.'),
+    say('jihee_wow', '우리 가족 얼굴로도 하고 싶어!'),
+    say('bohee_happy', `추가를 누르고 사진과 이름을 넣으면 돼. ${ADDED_MAX}명까지 더할 수 있어.`),
+    say('bohee_book', '사진은 이 기기에만 저장돼. 다른 데로 보내지 않아.'),
+  ] },
   { title: '소리와 그림', blocks: [
     say('jihee_ask', '소리를 끄고 싶으면?'),
     say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
     say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
     say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
-    say('bohee_happy', '우리 둘은 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
+    say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고는 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
   ] },
 ];

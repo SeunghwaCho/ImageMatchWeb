@@ -31,6 +31,14 @@ export type GameEvent =
   | { t: 'state'; state: GameStateValue };
 
 const TIME_LOW = 5;
+const MAX_STAGE = 1123;
+
+/** 웹으로 바뀌기 전의 안드로이드 앱이 남긴 기록. going 은 하던 스테이지. */
+export interface LegacyRecord {
+  highScore: number;
+  highStage: number;
+  going?: { stage: number; score: number; hint: number };
+}
 
 export class GameSession {
   private game: Mahjong;
@@ -93,6 +101,22 @@ export class GameSession {
     game.fromJSON(data);
     this.game = game;
     this.finish(); // the page was closed while the last pair was still fading out
+  }
+
+  /** 옛 앱의 기록을 이어받는다. 판은 남아 있지 않으므로 하던 스테이지의 처음부터다. */
+  adopt(old: LegacyRecord): void {
+    const game = this.create();
+    const info = game.getGameInfo();
+    const stage = (n: number): number => Math.max(1, Math.min(MAX_STAGE, n));
+    if (old.going) {
+      game.startAt(stage(old.going.stage));
+      info.setScore(old.going.score);
+      info.setHint(old.going.hint);
+      info.backup();
+    }
+    info.setHighScore(Math.max(old.highScore, info.getScore()));
+    info.setHighStage(stage(old.highStage));
+    this.game = game;
   }
 
   private remove(x: number, y: number): GameEvent[] {

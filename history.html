@@ -14,6 +14,15 @@ code{background:#f0f0f4;padding:0 4px;border-radius:3px}
 <h1>ImageMatch Web 작업 이력</h1>
 <p>최신 작업이 위에 온다. 2026년 4월까지의 이력은 <code>history.md</code> 에 있다.</p>
 
+<h2>2027-01-01 · 로고, 내 캐릭터, 안드로이드 앱의 통로 (1.1.0)</h2>
+<ul>
+<li>시작 화면에 로고(Chobocho's ImageMatch)를 넣었다. Antigravity 로 그렸고 원화는 gamemaker 의 <code>imagematch_art_src</code> 에 있다.</li>
+<li>캐릭터 열 명 가운데 고를 수 있다. 맞히면 웃고, 틀리거나 시간이 얼마 없으면 슬퍼한다. 얼굴은 gamemaker 의 마작판 묶음에 있는 빈손 얼굴(카드를 들지 않은 것)이다. 사진과 이름으로 여섯 명까지 더할 수 있고, 사진은 이 기기의 IndexedDB 에만 저장한다.</li>
+<li>안드로이드 앱 안에서는 뒤로 가기로 한 단계씩 닫고 마지막에 종료를 묻는다. 약속은 <code>src/app/native.ts</code> 에 있다. 옛 앱의 기록은 웹의 저장이 없을 때만 이어받는다.</li>
+<li>카메라 구멍을 피해 그린다. 도움말에 "내 캐릭터" 쪽을 더했다.</li>
+<li>확인: 테스트 331건 통과. 크롬에서 화면 크기 다섯 가지와 사진 추가 창을 확인했다.</li>
+</ul>
+
 <h2>2027-01-01 · 파비콘</h2>
 <ul>
 <li>노란 별 타일을 패 모양으로 그린 파비콘을 넣었다. SVG 를 <code>index.html</code> 안에 바로 적어 배포본은 그대로 파일 하나다.</li>

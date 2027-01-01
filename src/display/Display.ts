@@ -30,8 +30,14 @@ export class CanvasDisplay implements Display {
 
   resize(): void {
     const dpr = window.devicePixelRatio || 1;
-    this.width = window.innerWidth;
-    this.height = window.innerHeight;
+    // 카메라 구멍과 둥근 모서리를 피한다(index.html 의 --safe-*). 바깥은 같은 색의 바탕이 채운다
+    const css = getComputedStyle(document.documentElement);
+    const safe = (side: string): number => parseFloat(css.getPropertyValue(`--safe-${side}`)) || 0;
+    const left = safe('left'), top = safe('top');
+    this.width = Math.max(1, window.innerWidth - left - safe('right'));
+    this.height = Math.max(1, window.innerHeight - top - safe('bottom'));
+    this.surface.style.left = left + 'px';
+    this.surface.style.top = top + 'px';
     this.surface.style.width = this.width + 'px';
     this.surface.style.height = this.height + 'px';
     this.surface.width = this.width * dpr;

@@ -59,6 +59,26 @@ export class GameStorage {
     });
   }
 
+  /** Anything else worth keeping (the characters), in the same store under an id of its own. */
+  async put(id: 'characters', value: unknown): Promise<void> {
+    if (!this.db) await this.open();
+    return new Promise((resolve, reject) => {
+      const tx = this.db!.transaction(this.storeName, 'readwrite');
+      tx.objectStore(this.storeName).put({ id, value, timestamp: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = tx.onabort = () => reject(tx.error); // the disk may be full
+    });
+  }
+
+  async get(id: 'characters'): Promise<unknown> {
+    if (!this.db) await this.open();
+    return new Promise((resolve, reject) => {
+      const request = this.db!.transaction(this.storeName, 'readonly').objectStore(this.storeName).get(id);
+      request.onsuccess = () => resolve(request.result?.value ?? null);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
   /** Copy the current record under another id, in one transaction. The original stays. */
   async backup(): Promise<void> {
     if (!this.db) await this.open();

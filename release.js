@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 
 const SCRIPT_TAG = '<script src="dist/bundle.js"></script>';
-const ASSET_DIRS = ['blocks', 'tiles', 'sounds', 'help'];
+const ASSET_DIRS = ['blocks', 'tiles', 'sounds', 'help', 'characters', 'logo'];
 const MIME = { '.png': 'image/png', '.webp': 'image/webp', '.wav': 'audio/wav' };
 
 const read = (file) => fs.readFileSync(path.join(__dirname, file), 'utf-8');

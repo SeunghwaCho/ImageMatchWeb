@@ -30,7 +30,20 @@ __modules['App'] = function(exports) {
 // 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
 var SecondTimer = __require('app/SecondTimer').SecondTimer;
 var buzz = __require('app/haptics').buzz;
+var exitApp = __require('app/native').exitApp;
+var inApp = __require('app/native').inApp;
+var legacyRecord = __require('app/native').legacyRecord;
+var onAppBack = __require('app/native').onAppBack;
 var SoundManager = __require('audio/SoundManager').SoundManager;
+var AddBox = __require('character/AddBox').AddBox;
+var CharacterScreen = __require('character/CharacterScreen').CharacterScreen;
+var FaceArt = __require('character/FaceArt').FaceArt;
+var add = __require('character/roster').add;
+var firstRoster = __require('character/roster').firstRoster;
+var pick = __require('character/roster').pick;
+var pickedOne = __require('character/roster').pickedOne;
+var readRoster = __require('character/roster').readRoster;
+var remove = __require('character/roster').remove;
 var CanvasDisplay = __require('display/Display').CanvasDisplay;
 var Combo = __require('fx/Combo').Combo;
 var Effects = __require('fx/Effects').Effects;
@@ -48,9 +61,14 @@ var SaveKeeper = __require('storage/SaveKeeper').SaveKeeper;
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
+var exitButtons = __require('ui/Layout').exitButtons;
 var Renderer = __require('ui/Renderer').Renderer;
 const NOTICE_MS = 2200;
 const COMBO_SOUNDS = ['combo_1', 'combo_2', 'combo_3', 'combo_4', 'combo_5'];
+/** 맞히거나 틀린 얼굴이 머무는 시간. */
+const MOOD_MS = 1100;
+/** 이만큼(초) 남으면 걱정스러운 얼굴이 된다. */
+const WORRY_TIME = 5;
 /** 마지막 짝이 터지는 것을 보여 준 뒤에 이긴 화면으로 간다. */
 const CLEAR_PAUSE_MS = 480;
 const COMMAND_SOUNDS = {
@@ -59,7 +77,8 @@ const COMMAND_SOUNDS = {
 class App {
     constructor(canvas) {
         this.session = new GameSession();
-        this.saves = new SaveKeeper(new GameStorage());
+        this.storage = new GameStorage();
+        this.saves = new SaveKeeper(this.storage);
         this.sound = new SoundManager();
         this.timer = new SecondTimer(() => this.onSecond());
         this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -73,16 +92,25 @@ class App {
             this.display.ctx.font = fontOf(px, bold);
             return this.display.ctx.measureText(text).width;
         });
+        this.roster = firstRoster();
+        this.characters = new CharacterScreen();
+        this.addBox = new AddBox();
+        this.faces = new FaceArt(() => this.render());
+        this.mood = null;
+        this.moodTimer = 0;
+        /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
+        this.asking = false;
         this.frameId = null;
         this.notice = null;
         this.noticeTimer = 0;
         this.display = new CanvasDisplay(canvas);
         this.layout = computeLayout(this.display.width, this.display.height);
-        this.renderer = new Renderer(this.display);
+        this.renderer = new Renderer(this.display, this.faces, () => this.render());
         this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
         this.input.blocked = true; // until the saved game is restored
         this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
         this.watchPage();
+        onAppBack(() => this.goBack());
         this.init();
     }
     watchPage() {
@@ -113,7 +141,13 @@ class App {
         catch {
             // Keep the default renderer with fallback assets
         }
+        await this.loadRoster();
         const result = await this.saves.restore((data) => this.session.restore(data));
+        const old = inApp() && result === 'none' ? legacyRecord(location.hash) : null;
+        if (old) {
+            this.session.adopt(old);
+            this.saveGame();
+        }
         if (result === 'unreadable' || result === 'unavailable') {
             console.error('Failed to load game:', result);
         }
@@ -122,9 +156,42 @@ class App {
         this.input.blocked = false;
         this.render();
     }
+    /** 읽지 못했으면 이번에는 첫 사람으로 하고, 저장된 것은 건드리지 않는다. */
+    async loadRoster() {
+        try {
+            this.roster = readRoster(await this.storage.get('characters'));
+        }
+        catch (e) {
+            console.error('Failed to load characters:', e);
+        }
+        this.faces.ready(pickedOne(this.roster));
+    }
+    /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
+    goBack() {
+        if (this.addBox.cancel())
+            return 'done';
+        if (this.asking)
+            return 'exit';
+        if (this.help.isOpen)
+            this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
+        else if (this.characters.isOpen)
+            this.handleCommand({ type: 'CHARACTER', to: 'close' });
+        else if (this.session.state === GameStateType.PLAY)
+            this.handleCommand({ type: 'PAUSE' });
+        else {
+            this.asking = true;
+            this.render();
+        }
+        return 'done';
+    }
     view() {
+        const { width, height } = this.layout;
+        if (this.asking)
+            return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout), back: { type: 'EXIT', to: 'stay' } };
+        if (this.characters.isOpen) {
+            return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height, this.roster), back: { type: 'CHARACTER', to: 'close' } };
+        }
         if (this.help.isOpen) {
-            const { width, height } = this.layout;
             return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
         }
         const { state, canChallenge } = this.session;
@@ -142,6 +209,15 @@ class App {
         }
         else if (cmd.type === 'NOTICE') {
             this.showNotice(cmd.text);
+        }
+        else if (cmd.type === 'CHARACTER') {
+            this.changeCharacter(cmd);
+        }
+        else if (cmd.type === 'EXIT') {
+            if (cmd.to === 'leave')
+                exitApp();
+            else
+                this.asking = false;
         }
         else {
             const sound = COMMAND_SOUNDS[cmd.type];
@@ -170,6 +246,47 @@ class App {
         else
             this.help.go(to);
     }
+    changeCharacter(cmd) {
+        const erase = cmd.to === 'remove' && this.characters.armed;
+        this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
+        this.characters.armed = cmd.to === 'remove' && !erase;
+        if (cmd.to === 'open')
+            this.characters.open();
+        else if (cmd.to === 'close')
+            this.characters.close();
+        else if (cmd.to === 'pick')
+            this.setRoster(pick(this.roster, cmd.id));
+        else if (erase)
+            this.setRoster(remove(this.roster, this.roster.picked));
+        else if (cmd.to === 'add') {
+            this.input.blocked = true; // the keys belong to the box now
+            this.addBox.open((made) => {
+                this.input.blocked = false;
+                if (made)
+                    this.setRoster(add(this.roster, made.name, made.picture));
+                this.render();
+            });
+        }
+    }
+    setRoster(next) {
+        if (next === this.roster)
+            return;
+        this.roster = next;
+        this.faces.ready(pickedOne(next));
+        this.storage.put('characters', next).catch((e) => {
+            console.error('Failed to save characters:', e);
+            this.showNotice('캐릭터를 저장하지 못했어요');
+            this.render();
+        });
+    }
+    feel(mood) {
+        this.mood = mood;
+        clearTimeout(this.moodTimer);
+        this.moodTimer = window.setTimeout(() => {
+            this.mood = null;
+            this.render();
+        }, MOOD_MS);
+    }
     showNotice(text) {
         this.notice = text;
         clearTimeout(this.noticeTimer);
@@ -193,6 +310,7 @@ class App {
                     break;
                 case 'missed':
                     this.combo.reset();
+                    this.feel('sad');
                     this.sound.play('miss');
                     this.fx.refuse(now, e.x, e.y);
                     this.fx.text(now, e.x, e.y, '-1초', '#ff8a80', 0.42);
@@ -248,6 +366,7 @@ class App {
     land(m, reshuffled) {
         const now = performance.now();
         const combo = this.combo.hit(now);
+        this.feel('happy');
         const power = Math.min(3, Math.ceil(combo / 2) + (m.blocks.length > 2 ? 1 : 0));
         this.sound.play(power === 1 ? 'hit_1' : power === 2 ? 'hit_2' : 'hit_3');
         this.sound.play(COMBO_SOUNDS[Math.min(combo, COMBO_SOUNDS.length) - 1], 0.02);
@@ -339,6 +458,10 @@ class App {
                 cursor: this.input.cursorRect,
                 help: this.help.isOpen ? this.help : null,
                 notice: this.notice,
+                roster: this.roster,
+                mood: this.mood ?? (game.getTime() <= WORRY_TIME ? 'sad' : 'normal'),
+                characters: this.characters.isOpen ? this.characters : null,
+                asking: this.asking,
             });
             if (moving)
                 this.render();
@@ -356,6 +479,8 @@ class App {
 //# sourceMappingURL=App.js.map
   try { exports.NOTICE_MS = NOTICE_MS; } catch(e) {}
   try { exports.COMBO_SOUNDS = COMBO_SOUNDS; } catch(e) {}
+  try { exports.MOOD_MS = MOOD_MS; } catch(e) {}
+  try { exports.WORRY_TIME = WORRY_TIME; } catch(e) {}
   try { exports.CLEAR_PAUSE_MS = CLEAR_PAUSE_MS; } catch(e) {}
   try { exports.COMMAND_SOUNDS = COMMAND_SOUNDS; } catch(e) {}
   try { exports.App = App; } catch(e) {}
@@ -405,6 +530,29 @@ function buzz(ms) {
 }
 //# sourceMappingURL=haptics.js.map
   try { exports.buzz = buzz; } catch(e) {}
+};
+
+// --- app/native.js ---
+__modules['app/native'] = function(exports) {
+const inApp = () => globalThis.ImageMatchApp !== undefined;
+const exitApp = () => globalThis.ImageMatchApp?.postMessage('exit');
+const onAppBack = (handle) => { globalThis.imagematchBack = handle; };
+/** 옛 앱의 기록. 없거나 이상하면 null. */
+function legacyRecord(hash) {
+    const m = /^#legacy=(\d{1,9}(?:,\d{1,9}){1,4})$/.exec(hash);
+    if (!m)
+        return null;
+    const n = m[1].split(',').map(Number);
+    if (n.length !== 2 && n.length !== 5)
+        return null;
+    const [highScore, highStage, stage, score, hint] = n;
+    return n.length === 5 ? { highScore, highStage, going: { stage, score, hint } } : { highScore, highStage };
+}
+//# sourceMappingURL=native.js.map
+  try { exports.inApp = inApp; } catch(e) {}
+  try { exports.exitApp = exitApp; } catch(e) {}
+  try { exports.onAppBack = onAppBack; } catch(e) {}
+  try { exports.legacyRecord = legacyRecord; } catch(e) {}
 };
 
 // --- audio/SoundManager.js ---
@@ -556,6 +704,594 @@ function assetUrl(path) {
   try { exports.assetUrl = assetUrl; } catch(e) {}
 };
 
+// --- character/AddBox.js ---
+__modules['character/AddBox'] = function(exports) {
+// 사진과 이름을 받아 새 캐릭터를 만드는 창.
+// 캔버스에는 글자판도 한글 조합도 파일 고르기도 없으므로 이 창만 DOM 으로 띄운다. 닫으면 지운다.
+// 사진은 이 기기 안에서 줄여 저장할 뿐 어디에도 보내지 않는다.
+var NAME_MAX = __require('character/roster').NAME_MAX;
+var cleanName = __require('character/roster').cleanName;
+/** 저장하는 그림의 한 변(px). */
+const SIZE = 256;
+const ZOOM_MAX = 4;
+const CSS = `
+.addbox{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(4,20,16,.78);touch-action:manipulation;
+  padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+  font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;color:#20233f}
+.addbox form{width:min(340px,100%);max-height:100%;overflow:auto;background:#f4efe2;border-radius:18px;border-bottom:6px solid #b9ad8c;padding:16px;display:grid;gap:10px;justify-items:center}
+.addbox h2{font-size:20px;font-weight:900}
+.addbox canvas{display:block;position:static;width:min(180px,42vh);height:auto;aspect-ratio:1;border-radius:50%;background:#dcd5c0;touch-action:none;cursor:grab;outline-offset:3px}
+.addbox p{white-space:pre-line;font-size:13px;line-height:1.45;text-align:center;color:#4a4f6b}
+.addbox p.bad{color:#b3261e;font-weight:700}
+.addbox input[type=range]{width:180px;accent-color:#17745d}
+.addbox input[type=text]{width:100%;min-height:46px;font:inherit;font-size:17px;padding:8px 12px;border:2px solid #b9ad8c;border-radius:10px;background:#fff;color:inherit;user-select:text;-webkit-user-select:text}
+.addbox button{min-height:46px;font:inherit;font-size:16px;font-weight:800;border:0;border-radius:12px;padding:0 16px;background:#dcd5c0;color:inherit;cursor:pointer}
+.addbox button.main{background:#ffd23c}
+.addbox button:disabled{opacity:.45}
+.addbox :focus-visible{outline:3px solid #17745d}
+.addbox .row{display:flex;gap:10px;width:100%}.addbox .row button{flex:1}
+.addbox input[type=file]{display:none}
+@media (max-height:480px) and (min-width:520px){
+  .addbox form{width:min(600px,100%);grid-template-columns:180px 1fr;padding:12px 16px;gap:8px 18px}
+  .addbox form>*{grid-column:2}
+  .addbox .photo{grid-column:1;grid-row:1/span 5}
+}
+.addbox .photo{display:grid;gap:8px;justify-items:center}`;
+function make(tag, props = {}, ...children) {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+}
+class AddBox {
+    constructor() {
+        this.root = null;
+        this.done = null;
+    }
+    get isOpen() { return this.root !== null; }
+    /** done 은 만든 것을 받는다. 그만두면 null. */
+    open(done) {
+        if (this.root)
+            return;
+        this.done = done;
+        let photo = null;
+        // 사진의 가운데에서 벗어난 만큼(사진의 화소)과 키운 배율
+        let dx = 0, dy = 0, zoom = 1;
+        const view = make('canvas', { width: SIZE, height: SIZE });
+        view.setAttribute('role', 'img');
+        view.setAttribute('aria-label', '사진 미리 보기');
+        const file = make('input', { type: 'file', accept: 'image/*' });
+        const choose = make('button', { type: 'button', textContent: '사진 고르기' });
+        const slider = make('input', { type: 'range', min: '1', max: String(ZOOM_MAX), step: '0.01', value: '1', disabled: true });
+        slider.setAttribute('aria-label', '사진 크기');
+        const name = make('input', { type: 'text', placeholder: `이름 (${NAME_MAX}자까지)`, autocomplete: 'off', spellcheck: false });
+        name.setAttribute('aria-label', '이름');
+        name.setAttribute('enterkeyhint', 'done');
+        const note = make('p', { textContent: '사진은 이 기기에만 저장돼요.' });
+        note.setAttribute('aria-live', 'polite');
+        const cancel = make('button', { type: 'button', textContent: '취소' });
+        const ok = make('button', { type: 'submit', textContent: '추가', className: 'main', disabled: true });
+        const form = make('form', { noValidate: true }, make('h2', { textContent: '캐릭터 추가' }), make('div', { className: 'photo' }, view, slider), choose, file, name, note, make('div', { className: 'row' }, cancel, ok));
+        const root = make('div', { className: 'addbox' }, make('style', { textContent: CSS }), form);
+        root.setAttribute('role', 'dialog');
+        root.setAttribute('aria-modal', 'true');
+        root.setAttribute('aria-label', '캐릭터 추가');
+        const ctx = view.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
+        const say = (text, bad = false) => { note.textContent = text; note.className = bad ? 'bad' : ''; };
+        const paint = () => {
+            ctx.clearRect(0, 0, SIZE, SIZE);
+            if (photo) {
+                const side = Math.min(photo.naturalWidth, photo.naturalHeight) / zoom;
+                const mx = (photo.naturalWidth - side) / 2, my = (photo.naturalHeight - side) / 2;
+                dx = Math.max(-mx, Math.min(mx, dx));
+                dy = Math.max(-my, Math.min(my, dy));
+                ctx.fillStyle = '#fff'; // a see-through picture gets a white ground
+                ctx.fillRect(0, 0, SIZE, SIZE);
+                ctx.drawImage(photo, mx + dx, my + dy, side, side, 0, 0, SIZE, SIZE);
+            }
+            ok.disabled = !photo || !cleanName(name.value);
+        };
+        choose.onclick = () => file.click();
+        file.onchange = () => {
+            const f = file.files?.[0];
+            file.value = ''; // picking the same file again must count
+            if (!f)
+                return;
+            const url = URL.createObjectURL(f);
+            const img = new Image();
+            img.onload = () => {
+                URL.revokeObjectURL(url);
+                photo = img;
+                dx = dy = 0;
+                zoom = 1;
+                slider.value = '1';
+                slider.disabled = false;
+                say('사진을 끌어 얼굴을 가운데로 맞추세요.\n사진은 이 기기에만 저장돼요.');
+                paint();
+            };
+            img.onerror = () => { URL.revokeObjectURL(url); say('이 파일은 그림으로 읽을 수 없어요.', true); };
+            img.src = url;
+        };
+        slider.oninput = () => { zoom = Number(slider.value); paint(); };
+        let held = null;
+        view.onpointerdown = (e) => {
+            if (!photo) {
+                file.click();
+                return;
+            }
+            held = { id: e.pointerId, x: e.clientX, y: e.clientY };
+            view.setPointerCapture(e.pointerId);
+        };
+        view.onpointermove = (e) => {
+            if (!photo || held?.id !== e.pointerId)
+                return;
+            const k = Math.min(photo.naturalWidth, photo.naturalHeight) / zoom / view.clientWidth;
+            dx -= (e.clientX - held.x) * k;
+            dy -= (e.clientY - held.y) * k;
+            held = { id: e.pointerId, x: e.clientX, y: e.clientY };
+            paint();
+        };
+        view.onpointerup = view.onpointercancel = () => { held = null; };
+        name.oninput = paint;
+        form.onsubmit = (e) => {
+            e.preventDefault();
+            if (!photo || !cleanName(name.value)) {
+                say(photo ? '이름을 적어 주세요.' : '사진을 먼저 골라 주세요.', true);
+                return;
+            }
+            // A browser that cannot write WebP gives a PNG, which is stored just the same
+            this.finish({ name: cleanName(name.value), picture: view.toDataURL('image/webp', 0.88) });
+        };
+        cancel.onclick = () => this.cancel();
+        root.onkeydown = (e) => {
+            e.stopPropagation(); // the game's keys must not hear the typing
+            if (e.isComposing)
+                return;
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                this.cancel();
+            }
+        };
+        this.root = root;
+        document.body.append(root);
+        paint();
+        choose.focus({ preventScroll: true });
+    }
+    /** 열려 있었으면 닫고 true. */
+    cancel() {
+        if (!this.root)
+            return false;
+        this.finish(null);
+        return true;
+    }
+    finish(result) {
+        this.root?.remove();
+        this.root = null;
+        const done = this.done;
+        this.done = null;
+        done?.(result);
+    }
+}
+//# sourceMappingURL=AddBox.js.map
+  try { exports.SIZE = SIZE; } catch(e) {}
+  try { exports.ZOOM_MAX = ZOOM_MAX; } catch(e) {}
+  try { exports.CSS = CSS; } catch(e) {}
+  try { exports.make = make; } catch(e) {}
+  try { exports.AddBox = AddBox; } catch(e) {}
+};
+
+// --- character/roster.js ---
+__modules['character/roster'] = function(exports) {
+// 내 캐릭터: 열 사람 가운데 고르거나, 사진과 이름으로 새로 더한다.
+// 여기에는 규칙만 있다. 그리기는 CharacterScreen, 사진을 받는 창은 AddBox, 저장은 GameStorage 가 한다.
+const MOODS = ['normal', 'happy', 'sad'];
+/** 처음부터 있는 사람. id 는 저장과 그림 파일의 이름에 쓰이므로 바꾸지 않는다. 새 사람은 끝에 더한다. */
+const BUILT_IN = [
+    { id: 'bohee', name: '보희' }, { id: 'jihee', name: '지희' }, { id: 'younghee', name: '영희' }, { id: 'cheolsu', name: '철수' },
+    { id: 'dongsu', name: '동수' }, { id: 'seunghwa', name: '승화' }, { id: 'chaewon', name: '채원' }, { id: 'doyun', name: '도윤' },
+    { id: 'jia', name: '지아' }, { id: 'seojun', name: '서준' },
+];
+const NAME_MAX = 8;
+const ADDED_MAX = 6;
+/** 줄여서 저장한 그림은 수십 KB 다. 이보다 크면 우리가 만든 것이 아니다. */
+const PICTURE_MAX = 400000;
+const PICTURE = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/;
+const isObject = (v) => typeof v === 'object' && v !== null;
+/** 빈칸을 하나로, 제어 문자와 글의 방향을 바꾸는 문자는 빼고, 눈에 보이는 글자로 여덟 자. */
+function cleanName(v) {
+    if (typeof v !== 'string')
+        return '';
+    const text = v.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Co}\p{Cs}\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu, '').trim();
+    return Array.from(new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(text), s => s.segment).slice(0, NAME_MAX).join('').trim();
+}
+const firstRoster = () => ({ picked: BUILT_IN[0].id, added: [] });
+/** 저장에서 읽은 것을 다듬는다. 알 수 없는 것은 버리고, 고른 사람이 없으면 첫 사람으로 한다. */
+function readRoster(v) {
+    if (!isObject(v))
+        return firstRoster();
+    const added = [];
+    for (const c of Array.isArray(v.added) ? v.added : []) {
+        if (!isObject(c) || typeof c.id !== 'string' || !/^my-\d+$/.test(c.id) || added.some(o => o.id === c.id))
+            continue;
+        const name = cleanName(c.name);
+        if (!name || typeof c.picture !== 'string' || c.picture.length > PICTURE_MAX || !PICTURE.test(c.picture))
+            continue;
+        if (added.length < ADDED_MAX)
+            added.push({ id: c.id, name, picture: c.picture });
+    }
+    const r = { picked: BUILT_IN[0].id, added };
+    return typeof v.picked === 'string' ? pick(r, v.picked) : r;
+}
+const everyone = (r) => [...BUILT_IN, ...r.added];
+const isAdded = (id) => id.startsWith('my-');
+const canAdd = (r) => r.added.length < ADDED_MAX;
+const pickedOne = (r) => everyone(r).find(c => c.id === r.picked) ?? BUILT_IN[0];
+/** 없는 사람을 고르면 그대로다. */
+function pick(r, id) {
+    return everyone(r).some(c => c.id === id) ? { ...r, picked: id } : r;
+}
+/** 새 사람을 더하고 바로 고른다. 자리나 이름이나 그림이 없으면 그대로다. */
+function add(r, name, picture) {
+    const clean = cleanName(name);
+    if (!canAdd(r) || !clean || picture.length > PICTURE_MAX || !PICTURE.test(picture))
+        return r;
+    const id = `my-${Math.max(0, ...r.added.map(c => Number(c.id.slice(3)))) + 1}`;
+    return { picked: id, added: [...r.added, { id, name: clean, picture }] };
+}
+/** 더한 사람만 지울 수 있다. 고른 사람을 지우면 첫 사람으로 돌아간다. */
+function remove(r, id) {
+    if (!r.added.some(c => c.id === id))
+        return r;
+    return { picked: r.picked === id ? BUILT_IN[0].id : r.picked, added: r.added.filter(c => c.id !== id) };
+}
+//# sourceMappingURL=roster.js.map
+  try { exports.MOODS = MOODS; } catch(e) {}
+  try { exports.BUILT_IN = BUILT_IN; } catch(e) {}
+  try { exports.NAME_MAX = NAME_MAX; } catch(e) {}
+  try { exports.ADDED_MAX = ADDED_MAX; } catch(e) {}
+  try { exports.PICTURE_MAX = PICTURE_MAX; } catch(e) {}
+  try { exports.PICTURE = PICTURE; } catch(e) {}
+  try { exports.isObject = isObject; } catch(e) {}
+  try { exports.cleanName = cleanName; } catch(e) {}
+  try { exports.firstRoster = firstRoster; } catch(e) {}
+  try { exports.readRoster = readRoster; } catch(e) {}
+  try { exports.everyone = everyone; } catch(e) {}
+  try { exports.isAdded = isAdded; } catch(e) {}
+  try { exports.canAdd = canAdd; } catch(e) {}
+  try { exports.pickedOne = pickedOne; } catch(e) {}
+  try { exports.pick = pick; } catch(e) {}
+  try { exports.add = add; } catch(e) {}
+  try { exports.remove = remove; } catch(e) {}
+};
+
+// --- character/CharacterScreen.js ---
+__modules['character/CharacterScreen'] = function(exports) {
+var FELT = __require('ui/paint').FELT;
+var GOLD = __require('ui/paint').GOLD;
+var INK = __require('ui/paint').INK;
+var IVORY = __require('ui/paint').IVORY;
+var SOFT = __require('ui/paint').SOFT;
+var paintKey = __require('ui/paint').paintKey;
+var roundRect = __require('ui/paint').roundRect;
+var write = __require('ui/paint').write;
+var ADDED_MAX = __require('character/roster').ADDED_MAX;
+var canAdd = __require('character/roster').canAdd;
+var everyone = __require('character/roster').everyone;
+var isAdded = __require('character/roster').isAdded;
+var pickedOne = __require('character/roster').pickedOne;
+const GAP = 10;
+class CharacterScreen {
+    constructor() {
+        this.isOpen = false;
+        /** 지우기를 한 번 눌렀다. 한 번 더 눌러야 지운다. */
+        this.armed = false;
+    }
+    open() { this.isOpen = true; this.armed = false; }
+    close() { this.isOpen = false; this.armed = false; }
+    buttons(w, h, r) {
+        const people = everyone(r);
+        const g = this.grid(w, h, people.length + (canAdd(r) ? 1 : 0));
+        const at = (i) => ({
+            x: g.x + (i % g.cols) * g.stepX, y: g.y + Math.floor(i / g.cols) * g.stepY, w: g.cell, h: g.cell + g.label,
+        });
+        const list = people.map((c, i) => ({
+            id: `char-${c.id}`, text: c.name, command: { type: 'CHARACTER', to: 'pick', id: c.id }, ...at(i),
+        }));
+        if (canAdd(r))
+            list.push({ id: 'char-add', text: '추가', command: { type: 'CHARACTER', to: 'add' }, ...at(people.length) });
+        const foot = this.foot(w, h);
+        const erasable = isAdded(r.picked);
+        const bw = Math.min((foot.w - GAP) / 2, 260);
+        const close = { id: 'char-close', text: '확인', command: { type: 'CHARACTER', to: 'close' }, primary: true, x: (w - bw) / 2, y: foot.y, w: bw, h: foot.h };
+        if (erasable) {
+            const left = (w - bw * 2 - GAP) / 2;
+            list.push({ id: 'char-remove', text: this.armed ? '정말 지우기' : '지우기', command: { type: 'CHARACTER', to: 'remove' }, x: left, y: foot.y, w: bw, h: foot.h });
+            close.x = left + bw + GAP;
+        }
+        list.push(close);
+        return list;
+    }
+    draw(ctx, w, h, r, buttons, faces, pressed) {
+        const low = h < 480;
+        const me = pickedOne(r);
+        const title = low ? 22 : Math.min(30, w * 0.07);
+        write(ctx, '내 캐릭터', w / 2, low ? 22 : this.head(h) * 0.38, title, IVORY, 'center', 900, w - 24);
+        write(ctx, `${me.name} · 사진으로 ${ADDED_MAX}명까지 더할 수 있어요`, w / 2, low ? 45 : this.head(h) * 0.74, low ? 12 : 14, SOFT, 'center', 600, w - 24);
+        const people = new Map(everyone(r).map(c => [`char-${c.id}`, c]));
+        for (const b of buttons) {
+            const c = people.get(b.id);
+            if (c)
+                this.drawOne(ctx, b, c, c.id === r.picked, faces);
+            else if (b.id === 'char-add')
+                this.drawAdd(ctx, b);
+            else {
+                const down = pressed !== null && pressed.x === b.x && pressed.y === b.y;
+                const cy = paintKey(ctx, b.x, b.y, b.w, b.h, !!b.primary, down);
+                write(ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, b.id === 'char-remove' && this.armed ? '#c62828' : INK, 'center', 800, b.w * 0.9);
+            }
+        }
+    }
+    drawOne(ctx, b, c, picked, faces) {
+        if (picked) {
+            roundRect(ctx, b.x - 3, b.y - 3, b.w + 6, b.h + 5, b.w * 0.14);
+            ctx.fillStyle = FELT;
+            ctx.fill();
+        }
+        faces.draw(ctx, c, picked ? 'happy' : 'normal', b.x + b.w * 0.04, b.y + b.w * 0.04, b.w * 0.92, picked);
+        write(ctx, b.text ?? '', b.x + b.w / 2, b.y + b.w + (b.h - b.w) * 0.42, (b.h - b.w) * 0.68, picked ? GOLD : IVORY, 'center', picked ? 800 : 600, b.w);
+    }
+    drawAdd(ctx, b) {
+        const x = b.x + b.w / 2, y = b.y + b.w / 2, s = b.w * 0.17;
+        ctx.save();
+        ctx.strokeStyle = SOFT;
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(2, b.w * 0.03);
+        ctx.setLineDash([b.w * 0.09, b.w * 0.09]);
+        ctx.beginPath();
+        ctx.arc(x, y, b.w * 0.44, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = Math.max(3, b.w * 0.07);
+        ctx.strokeStyle = GOLD;
+        ctx.beginPath();
+        ctx.moveTo(x - s, y);
+        ctx.lineTo(x + s, y);
+        ctx.moveTo(x, y - s);
+        ctx.lineTo(x, y + s);
+        ctx.stroke();
+        ctx.restore();
+        write(ctx, b.text ?? '', x, b.y + b.w + (b.h - b.w) * 0.42, (b.h - b.w) * 0.68, GOLD, 'center', 700, b.w);
+    }
+    head(h) { return h < 480 ? 60 : Math.min(120, Math.max(84, h * 0.13)); }
+    foot(w, h) {
+        const bh = h < 480 ? 44 : Math.min(60, Math.max(48, h * 0.07));
+        return { x: 12, y: h - bh - (h < 480 ? 8 : 18), w: w - 24, h: bh };
+    }
+    /** 얼굴이 가장 커지는 칸 수로 놓는다. */
+    grid(w, h, n) {
+        const top = this.head(h), room = this.foot(w, h).y - top - GAP;
+        const wide = Math.min(w - 28, 1100);
+        let best = null;
+        for (let cols = 2; cols <= n; cols++) {
+            const rows = Math.ceil(n / cols);
+            const cell = Math.min((wide - GAP * (cols - 1)) / cols, ((room - GAP * (rows - 1)) / rows) / 1.24, 150);
+            if (best && cell <= best.cell)
+                continue;
+            const label = cell * 0.24, stepX = cell + GAP, stepY = cell + label + GAP;
+            best = {
+                cols, cell, label, stepX, stepY,
+                x: (w - (stepX * cols - GAP)) / 2, y: top + Math.max(0, (room - (stepY * rows - GAP)) / 2),
+            };
+        }
+        return best;
+    }
+}
+//# sourceMappingURL=CharacterScreen.js.map
+  try { exports.GAP = GAP; } catch(e) {}
+  try { exports.CharacterScreen = CharacterScreen; } catch(e) {}
+};
+
+// --- ui/paint.js ---
+__modules['ui/paint'] = function(exports) {
+// 마작 탁자의 모양: 천, 패, 단추. 판과 메뉴와 도움말이 같은 것을 쓴다.
+// build.js 는 한 줄에 선언한 이름 가운데 첫째만 내보낸다: 한 줄에 하나씩 적는다.
+const FELT_DEEP = '#0d352c';
+const FELT = '#227561';
+const CELL = '#134a3d';
+const TRACK = '#08241e';
+const IVORY = '#f4efe2';
+const IVORY_EDGE = '#b9ad8c';
+const INK = '#20233f';
+const GOLD = '#ffd23c';
+const GOLD_EDGE = '#b98a12';
+const RED = '#ff5d5d';
+const SOFT = '#a9cfc2';
+/** 처음부터 있던 그림들의 바탕색. 패의 앞면도 이 색이라 그림과 이어진다. */
+const FACE = '#404040';
+const FAMILY = '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
+const font = (px, weight = 700) => `${weight} ${px}px ${FAMILY}`;
+function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+}
+const fillRound = (ctx, color, x, y, w, h, r) => {
+    roundRect(ctx, x, y, w, h, r);
+    ctx.fillStyle = color;
+    ctx.fill();
+};
+/** 글자 한 줄. most 보다 넓으면 줄인다. */
+function write(ctx, text, x, y, px, color, align = 'center', weight = 700, most = Infinity) {
+    ctx.font = font(px, weight);
+    const w = ctx.measureText(text).width;
+    if (w > most)
+        ctx.font = font(px * most / w, weight);
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, y);
+}
+/** 빈칸. */
+function paintCell(ctx, s) {
+    ctx.fillStyle = FELT;
+    ctx.fillRect(0, 0, s, s);
+    fillRound(ctx, CELL, s * 0.03, s * 0.03, s * 0.94, s * 0.94, s * 0.1);
+}
+/** 패 하나: 상아색 몸통 위의 앞면에 그림을 놓는다. inset 은 그림 가장자리에서 버릴 화소. */
+function paintTile(ctx, s, picture, pw, ph, inset) {
+    const m = s * 0.025, rim = s * 0.035, thick = s * 0.085;
+    const w = s - m * 2;
+    fillRound(ctx, IVORY_EDGE, m, m, w, w, s * 0.14);
+    fillRound(ctx, IVORY, m, m, w, w - thick * 0.55, s * 0.14);
+    const fx = m + rim, fy = m + rim, fw = w - rim * 2, fh = w - rim - thick;
+    ctx.save();
+    fillRound(ctx, FACE, fx, fy, fw, fh, s * 0.1);
+    ctx.clip();
+    const k = Math.min(fw / (pw - inset * 2), fh / (ph - inset * 2));
+    const dw = (pw - inset * 2) * k, dh = (ph - inset * 2) * k;
+    ctx.drawImage(picture, inset, inset, pw - inset * 2, ph - inset * 2, fx + (fw - dw) / 2, fy + (fh - dh) / 2, dw, dh);
+    ctx.restore();
+}
+/** 패처럼 생긴 단추의 몸통. 돌려주는 것은 앞면의 가운데 높이. */
+function paintKey(ctx, x, y, w, h, gold, down) {
+    const thick = h * 0.1, r = Math.min(h * 0.24, 18);
+    const shift = down ? thick * 0.75 : 0;
+    fillRound(ctx, gold ? GOLD_EDGE : IVORY_EDGE, x, y + shift, w, h - shift, r);
+    fillRound(ctx, gold ? GOLD : IVORY, x, y + shift, w, h - thick, r);
+    return y + shift + (h - thick) / 2;
+}
+/** (x, y) 를 가운데로, 대략 s 크기. */
+function paintIcon(ctx, icon, x, y, s) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.fillStyle = ctx.strokeStyle = INK;
+    ctx.lineWidth = 0.1;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    if (icon === 'pause') {
+        fillRound(ctx, INK, -0.32, -0.38, 0.22, 0.76, 0.06);
+        fillRound(ctx, INK, 0.1, -0.38, 0.22, 0.76, 0.06);
+    }
+    else if (icon === 'hint') {
+        ctx.beginPath();
+        ctx.arc(0, -0.12, 0.33, Math.PI * 0.75, Math.PI * 0.25);
+        ctx.lineTo(0.14, 0.24);
+        ctx.lineTo(-0.14, 0.24);
+        ctx.closePath();
+        ctx.fill();
+        fillRound(ctx, INK, -0.14, 0.3, 0.28, 0.08, 0.04);
+        fillRound(ctx, INK, -0.09, 0.42, 0.18, 0.07, 0.03);
+    }
+    else {
+        ctx.beginPath();
+        ctx.moveTo(-0.44, -0.14);
+        ctx.lineTo(-0.26, -0.14);
+        ctx.lineTo(-0.02, -0.36);
+        ctx.lineTo(-0.02, 0.36);
+        ctx.lineTo(-0.26, 0.14);
+        ctx.lineTo(-0.44, 0.14);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        if (icon === 'sound') {
+            ctx.arc(0, 0, 0.2, -0.8, 0.8);
+            ctx.moveTo(0.4 * Math.cos(0.8), -0.4 * Math.sin(0.8));
+            ctx.arc(0, 0, 0.4, -0.8, 0.8);
+        }
+        else {
+            ctx.moveTo(0.16, -0.14);
+            ctx.lineTo(0.44, 0.14);
+            ctx.moveTo(0.44, -0.14);
+            ctx.lineTo(0.16, 0.14);
+        }
+        ctx.stroke();
+    }
+    ctx.restore();
+}
+//# sourceMappingURL=paint.js.map
+  try { exports.FELT_DEEP = FELT_DEEP; } catch(e) {}
+  try { exports.FELT = FELT; } catch(e) {}
+  try { exports.CELL = CELL; } catch(e) {}
+  try { exports.TRACK = TRACK; } catch(e) {}
+  try { exports.IVORY = IVORY; } catch(e) {}
+  try { exports.IVORY_EDGE = IVORY_EDGE; } catch(e) {}
+  try { exports.INK = INK; } catch(e) {}
+  try { exports.GOLD = GOLD; } catch(e) {}
+  try { exports.GOLD_EDGE = GOLD_EDGE; } catch(e) {}
+  try { exports.RED = RED; } catch(e) {}
+  try { exports.SOFT = SOFT; } catch(e) {}
+  try { exports.FACE = FACE; } catch(e) {}
+  try { exports.FAMILY = FAMILY; } catch(e) {}
+  try { exports.font = font; } catch(e) {}
+  try { exports.roundRect = roundRect; } catch(e) {}
+  try { exports.fillRound = fillRound; } catch(e) {}
+  try { exports.write = write; } catch(e) {}
+  try { exports.paintCell = paintCell; } catch(e) {}
+  try { exports.paintTile = paintTile; } catch(e) {}
+  try { exports.paintKey = paintKey; } catch(e) {}
+  try { exports.paintIcon = paintIcon; } catch(e) {}
+};
+
+// --- character/FaceArt.js ---
+__modules['character/FaceArt'] = function(exports) {
+// 얼굴 그림을 읽고 동그랗게 그린다. 그림을 아직 못 읽었으면 이름의 첫 글자를 그린다.
+var assetUrl = __require('assetUrl').assetUrl;
+var GOLD = __require('ui/paint').GOLD;
+var INK = __require('ui/paint').INK;
+var IVORY = __require('ui/paint').IVORY;
+var write = __require('ui/paint').write;
+var MOODS = __require('character/roster').MOODS;
+class FaceArt {
+    /** 그림 하나를 읽을 때마다 loaded 를 부른다. */
+    constructor(loaded) {
+        this.loaded = loaded;
+        this.images = new Map();
+    }
+    /** 세 표정을 미리 읽어 둔다: 표정이 바뀌는 순간 비지 않게 한다. */
+    ready(c) {
+        for (const mood of MOODS)
+            this.image(c, mood);
+    }
+    draw(ctx, c, mood, x, y, size, ring = false) {
+        const r = size / 2;
+        const rim = Math.max(1.5, size * 0.035);
+        const img = this.image(c, mood) ?? this.image(c, 'normal');
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(x + r, y + r, r, 0, Math.PI * 2);
+        ctx.fillStyle = ring ? GOLD : IVORY;
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x + r, y + r, r - rim, 0, Math.PI * 2);
+        ctx.fillStyle = INK;
+        ctx.fill();
+        ctx.clip();
+        if (img)
+            ctx.drawImage(img, x + rim, y + rim, size - rim * 2, size - rim * 2);
+        else
+            write(ctx, Array.from(c.name)[0] ?? '?', x + r, y + r, size * 0.45, IVORY, 'center', 800);
+        ctx.restore();
+    }
+    image(c, mood) {
+        const src = c.picture ?? assetUrl(`assets/characters/${c.id}_${mood}.webp`);
+        let img = this.images.get(src);
+        if (!img) {
+            img = new Image();
+            img.onload = this.loaded;
+            img.src = src;
+            this.images.set(src, img);
+        }
+        return img.complete && img.naturalWidth > 0 ? img : null;
+    }
+}
+//# sourceMappingURL=FaceArt.js.map
+  try { exports.FaceArt = FaceArt; } catch(e) {}
+};
+
 // --- display/Display.js ---
 __modules['display/Display'] = function(exports) {
 /** 창을 가득 채운 캔버스. */
@@ -570,8 +1306,14 @@ class CanvasDisplay {
     }
     resize() {
         const dpr = window.devicePixelRatio || 1;
-        this.width = window.innerWidth;
-        this.height = window.innerHeight;
+        // 카메라 구멍과 둥근 모서리를 피한다(index.html 의 --safe-*). 바깥은 같은 색의 바탕이 채운다
+        const css = getComputedStyle(document.documentElement);
+        const safe = (side) => parseFloat(css.getPropertyValue(`--safe-${side}`)) || 0;
+        const left = safe('left'), top = safe('top');
+        this.width = Math.max(1, window.innerWidth - left - safe('right'));
+        this.height = Math.max(1, window.innerHeight - top - safe('bottom'));
+        this.surface.style.left = left + 'px';
+        this.surface.style.top = top + 'px';
         this.surface.style.width = this.width + 'px';
         this.surface.style.height = this.height + 'px';
         this.surface.width = this.width * dpr;
@@ -810,7 +1552,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.0.0',
+    versionName: '1.1.0',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -902,6 +1644,7 @@ __modules['game/GameSession'] = function(exports) {
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var Mahjong = __require('game/Mahjong').Mahjong;
 const TIME_LOW = 5;
+const MAX_STAGE = 1123;
 class GameSession {
     constructor(create = () => new Mahjong()) {
         this.create = create;
@@ -959,6 +1702,21 @@ class GameSession {
         this.game = game;
         this.finish(); // the page was closed while the last pair was still fading out
     }
+    /** 옛 앱의 기록을 이어받는다. 판은 남아 있지 않으므로 하던 스테이지의 처음부터다. */
+    adopt(old) {
+        const game = this.create();
+        const info = game.getGameInfo();
+        const stage = (n) => Math.max(1, Math.min(MAX_STAGE, n));
+        if (old.going) {
+            game.startAt(stage(old.going.stage));
+            info.setScore(old.going.score);
+            info.setHint(old.going.hint);
+            info.backup();
+        }
+        info.setHighScore(Math.max(old.highScore, info.getScore()));
+        info.setHighStage(stage(old.highStage));
+        this.game = game;
+    }
     remove(x, y) {
         const game = this.game;
         const board = game.getBoard();
@@ -996,6 +1754,7 @@ class GameSession {
 }
 //# sourceMappingURL=GameSession.js.map
   try { exports.TIME_LOW = TIME_LOW; } catch(e) {}
+  try { exports.MAX_STAGE = MAX_STAGE; } catch(e) {}
   try { exports.GameSession = GameSession; } catch(e) {}
 };
 
@@ -1054,6 +1813,14 @@ class Mahjong {
         this.tryAgainFlag = false;
         this.idle();
         this.gameInfo.setStage(this.gameInfo.getHighStage());
+        this.initGame();
+        return true;
+    }
+    /** 그 스테이지의 새 판을 시작 화면에 놓는다. 점수와 힌트는 그대로다. */
+    startAt(stage) {
+        this.tryAgainFlag = false;
+        this.idle();
+        this.gameInfo.setStage(stage);
         this.initGame();
         return true;
     }
@@ -2223,156 +2990,12 @@ function drawMark(ctx, mark, x, y, r) {
   try { exports.drawMark = drawMark; } catch(e) {}
 };
 
-// --- ui/paint.js ---
-__modules['ui/paint'] = function(exports) {
-// 마작 탁자의 모양: 천, 패, 단추. 판과 메뉴와 도움말이 같은 것을 쓴다.
-// build.js 는 한 줄에 선언한 이름 가운데 첫째만 내보낸다: 한 줄에 하나씩 적는다.
-const FELT_DEEP = '#0d352c';
-const FELT = '#227561';
-const CELL = '#134a3d';
-const TRACK = '#08241e';
-const IVORY = '#f4efe2';
-const IVORY_EDGE = '#b9ad8c';
-const INK = '#20233f';
-const GOLD = '#ffd23c';
-const GOLD_EDGE = '#b98a12';
-const RED = '#ff5d5d';
-const SOFT = '#a9cfc2';
-/** 처음부터 있던 그림들의 바탕색. 패의 앞면도 이 색이라 그림과 이어진다. */
-const FACE = '#404040';
-const FAMILY = '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
-const font = (px, weight = 700) => `${weight} ${px}px ${FAMILY}`;
-function roundRect(ctx, x, y, w, h, r) {
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r);
-    ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r);
-    ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-}
-const fillRound = (ctx, color, x, y, w, h, r) => {
-    roundRect(ctx, x, y, w, h, r);
-    ctx.fillStyle = color;
-    ctx.fill();
-};
-/** 글자 한 줄. most 보다 넓으면 줄인다. */
-function write(ctx, text, x, y, px, color, align = 'center', weight = 700, most = Infinity) {
-    ctx.font = font(px, weight);
-    const w = ctx.measureText(text).width;
-    if (w > most)
-        ctx.font = font(px * most / w, weight);
-    ctx.textAlign = align;
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = color;
-    ctx.fillText(text, x, y);
-}
-/** 빈칸. */
-function paintCell(ctx, s) {
-    ctx.fillStyle = FELT;
-    ctx.fillRect(0, 0, s, s);
-    fillRound(ctx, CELL, s * 0.03, s * 0.03, s * 0.94, s * 0.94, s * 0.1);
-}
-/** 패 하나: 상아색 몸통 위의 앞면에 그림을 놓는다. inset 은 그림 가장자리에서 버릴 화소. */
-function paintTile(ctx, s, picture, pw, ph, inset) {
-    const m = s * 0.025, rim = s * 0.035, thick = s * 0.085;
-    const w = s - m * 2;
-    fillRound(ctx, IVORY_EDGE, m, m, w, w, s * 0.14);
-    fillRound(ctx, IVORY, m, m, w, w - thick * 0.55, s * 0.14);
-    const fx = m + rim, fy = m + rim, fw = w - rim * 2, fh = w - rim - thick;
-    ctx.save();
-    fillRound(ctx, FACE, fx, fy, fw, fh, s * 0.1);
-    ctx.clip();
-    const k = Math.min(fw / (pw - inset * 2), fh / (ph - inset * 2));
-    const dw = (pw - inset * 2) * k, dh = (ph - inset * 2) * k;
-    ctx.drawImage(picture, inset, inset, pw - inset * 2, ph - inset * 2, fx + (fw - dw) / 2, fy + (fh - dh) / 2, dw, dh);
-    ctx.restore();
-}
-/** 패처럼 생긴 단추의 몸통. 돌려주는 것은 앞면의 가운데 높이. */
-function paintKey(ctx, x, y, w, h, gold, down) {
-    const thick = h * 0.1, r = Math.min(h * 0.24, 18);
-    const shift = down ? thick * 0.75 : 0;
-    fillRound(ctx, gold ? GOLD_EDGE : IVORY_EDGE, x, y + shift, w, h - shift, r);
-    fillRound(ctx, gold ? GOLD : IVORY, x, y + shift, w, h - thick, r);
-    return y + shift + (h - thick) / 2;
-}
-/** (x, y) 를 가운데로, 대략 s 크기. */
-function paintIcon(ctx, icon, x, y, s) {
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(s, s);
-    ctx.fillStyle = ctx.strokeStyle = INK;
-    ctx.lineWidth = 0.1;
-    ctx.lineCap = ctx.lineJoin = 'round';
-    if (icon === 'pause') {
-        fillRound(ctx, INK, -0.32, -0.38, 0.22, 0.76, 0.06);
-        fillRound(ctx, INK, 0.1, -0.38, 0.22, 0.76, 0.06);
-    }
-    else if (icon === 'hint') {
-        ctx.beginPath();
-        ctx.arc(0, -0.12, 0.33, Math.PI * 0.75, Math.PI * 0.25);
-        ctx.lineTo(0.14, 0.24);
-        ctx.lineTo(-0.14, 0.24);
-        ctx.closePath();
-        ctx.fill();
-        fillRound(ctx, INK, -0.14, 0.3, 0.28, 0.08, 0.04);
-        fillRound(ctx, INK, -0.09, 0.42, 0.18, 0.07, 0.03);
-    }
-    else {
-        ctx.beginPath();
-        ctx.moveTo(-0.44, -0.14);
-        ctx.lineTo(-0.26, -0.14);
-        ctx.lineTo(-0.02, -0.36);
-        ctx.lineTo(-0.02, 0.36);
-        ctx.lineTo(-0.26, 0.14);
-        ctx.lineTo(-0.44, 0.14);
-        ctx.closePath();
-        ctx.fill();
-        ctx.beginPath();
-        if (icon === 'sound') {
-            ctx.arc(0, 0, 0.2, -0.8, 0.8);
-            ctx.moveTo(0.4 * Math.cos(0.8), -0.4 * Math.sin(0.8));
-            ctx.arc(0, 0, 0.4, -0.8, 0.8);
-        }
-        else {
-            ctx.moveTo(0.16, -0.14);
-            ctx.lineTo(0.44, 0.14);
-            ctx.moveTo(0.44, -0.14);
-            ctx.lineTo(0.16, 0.14);
-        }
-        ctx.stroke();
-    }
-    ctx.restore();
-}
-//# sourceMappingURL=paint.js.map
-  try { exports.FELT_DEEP = FELT_DEEP; } catch(e) {}
-  try { exports.FELT = FELT; } catch(e) {}
-  try { exports.CELL = CELL; } catch(e) {}
-  try { exports.TRACK = TRACK; } catch(e) {}
-  try { exports.IVORY = IVORY; } catch(e) {}
-  try { exports.IVORY_EDGE = IVORY_EDGE; } catch(e) {}
-  try { exports.INK = INK; } catch(e) {}
-  try { exports.GOLD = GOLD; } catch(e) {}
-  try { exports.GOLD_EDGE = GOLD_EDGE; } catch(e) {}
-  try { exports.RED = RED; } catch(e) {}
-  try { exports.SOFT = SOFT; } catch(e) {}
-  try { exports.FACE = FACE; } catch(e) {}
-  try { exports.FAMILY = FAMILY; } catch(e) {}
-  try { exports.font = font; } catch(e) {}
-  try { exports.roundRect = roundRect; } catch(e) {}
-  try { exports.fillRound = fillRound; } catch(e) {}
-  try { exports.write = write; } catch(e) {}
-  try { exports.paintCell = paintCell; } catch(e) {}
-  try { exports.paintTile = paintTile; } catch(e) {}
-  try { exports.paintKey = paintKey; } catch(e) {}
-  try { exports.paintIcon = paintIcon; } catch(e) {}
-};
-
 // --- help/pages.js ---
 __modules['help/pages'] = function(exports) {
 // ── 말풍선 도움말 ─────────────────────────────────────────────────────────
 // 처음 하는 지희가 묻고 보희가 알려 준다. 도움말은 데이터다: 쪽마다 한마디(say), 그림 줄(row), 표(table)가 차례로 있다.
 // 배치와 그리기는 HelpBook.ts 가 한다. 숫자는 게임의 상수에서 가져오고, ○/✕ 는 진짜 규칙으로 확인한다(Help.test.ts).
+var ADDED_MAX = __require('character/roster').ADDED_MAX;
 var COMBO_MS = __require('fx/Combo').COMBO_MS;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var R = __require('game/BoardProfile').GAME_RULES;
@@ -2447,12 +3070,19 @@ const HELP_PAGES = [
             say('bohee_tip', '이어 놓고 아무 단추나 한 번 누르면 바로 쓸 수 있어. 키보드로도 모두 할 수 있고.'),
             table(['', '키보드', '조이패드'], ['옮기기', '방향키 · W A S D', '십자 · 왼쪽 스틱'], ['누르기', 'Enter · Space', 'A (×)'], ['멈춤', 'Esc · P', 'B (○) · Start'], ['힌트', 'H', 'X (□)'], ['소리', 'M', 'Y (△)'], ['도움말', 'F1', 'Back (Select)']),
         ] },
+    { title: '내 캐릭터', blocks: [
+            say('jihee_ask', '게임 화면에 있는 얼굴은 바꿀 수 있어?'),
+            say('bohee_tip', '응! 시작 화면에서 캐릭터를 누르면 열 명 가운데 고를 수 있어. 맞히면 웃고, 틀리면 슬퍼해.'),
+            say('jihee_wow', '우리 가족 얼굴로도 하고 싶어!'),
+            say('bohee_happy', `추가를 누르고 사진과 이름을 넣으면 돼. ${ADDED_MAX}명까지 더할 수 있어.`),
+            say('bohee_book', '사진은 이 기기에만 저장돼. 다른 데로 보내지 않아.'),
+        ] },
     { title: '소리와 그림', blocks: [
             say('jihee_ask', '소리를 끄고 싶으면?'),
             say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
             say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
             say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
-            say('bohee_happy', '우리 둘은 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
+            say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고는 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
         ] },
 ];
 //# sourceMappingURL=pages.js.map
@@ -2646,18 +3276,49 @@ function cellAt(l, p) {
     return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
 }
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-/** 메뉴 화면: 위에 제목 자리, 그 아래 단추 count 개가 한 줄로 선다. */
+/** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 개. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
 function menu(state, l, count) {
-    const w = Math.min(l.width * 0.74, 340);
+    const idle = state === GameStateType.IDLE;
+    const side = l.wide ? l.width * 0.46 : 0; // 그림이 차지하는 왼쪽
+    const room = l.width - side;
+    const w = Math.min(room * 0.74, 340);
     const h = clamp(l.height * 0.075, 44, 64);
     const step = h * 1.26;
-    const headH = state === GameStateType.IDLE ? clamp(l.height * 0.34, 110, 300) : clamp(l.height * 0.26, 90, 210);
-    const top = (l.height - headH - step * count + (step - h)) / 2;
-    const x = (l.width - w) / 2;
-    return { head: { x: 16, y: top, w: l.width - 32, h: headH }, at: i => ({ x, y: top + headH + step * i, w, h }) };
+    const buttons = step * count - (step - h);
+    const headH = idle ? clamp(l.height * 0.2, 84, 190) : clamp(l.height * 0.2, 84, 170);
+    // 그림은 남는 높이만큼만 커진다
+    const free = l.height - headH - buttons - 24;
+    const pictureH = l.wide ? 0 : clamp(free, 0, idle ? Math.min(l.height * 0.34, (l.width - 32) * 0.72) : Math.min(l.height * 0.2, 190));
+    const gap = pictureH > 0 ? 8 : 0;
+    const top = (l.height - pictureH - gap - headH - buttons) / 2;
+    const x = side + (room - w) / 2;
+    const tall = Math.min(l.height * (idle ? 0.8 : 0.5), 520);
+    return {
+        picture: l.wide ? { x: 16, y: (l.height - tall) / 2, w: side - 24, h: tall } : { x: 16, y: top, w: l.width - 32, h: pictureH },
+        head: { x: side + 16, y: top + pictureH + gap, w: room - 32, h: headH },
+        at: i => ({ x, y: top + pictureH + gap + headH + step * i, w, h }),
+    };
 }
 /** 메뉴 화면의 제목 자리. */
 const menuHead = (state, l, buttons) => menu(state, l, buttons.length).head;
+/** 메뉴 화면의 그림 자리. */
+const menuPicture = (state, l, buttons) => menu(state, l, buttons.length).picture;
+/** 앱을 닫을지 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. */
+function exitButtons(l) {
+    const { at } = menu(GameStateType.NONE, l, 2);
+    return [
+        { id: 'exit-stay', text: '계속하기', command: { type: 'EXIT', to: 'stay' }, primary: true, ...at(0) },
+        { id: 'exit-leave', text: '종료', command: { type: 'EXIT', to: 'leave' }, ...at(1) },
+    ];
+}
+/** 게임 중에 내 캐릭터가 지켜보는 자리. */
+function playFace(l) {
+    const { info, wide, blockSize: bs } = l;
+    if (!wide)
+        return { x: info.x, y: info.y, w: info.h, h: info.h };
+    const s = Math.min(bs * 1.9, info.w);
+    return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
+}
 /** 그 상태의 화면에 있는 단추들. */
 function buttonsFor(state, l, canChallenge) {
     if (state === GameStateType.PLAY)
@@ -2670,7 +3331,7 @@ function buttonsFor(state, l, canChallenge) {
     const list = state === GameStateType.PAUSE ? [['resume', '이어 하기', { type: 'RESUME' }], newGame, ...rest]
         : state === GameStateType.END ? [['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]]
             : state === GameStateType.GAMEOVER ? [['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], newGame, ...rest]
-                : [['start', '시작', { type: 'PLAY' }], rest[rest.length - 1]];
+                : [['start', '시작', { type: 'PLAY' }], ['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], rest[rest.length - 1]];
     const { at } = menu(state, l, list.length);
     return list.map(([id, text, command], i) => ({
         id, text, command, primary: i === 0, ...at(i),
@@ -2702,6 +3363,9 @@ function playButtons(l) {
   try { exports.clamp = clamp; } catch(e) {}
   try { exports.menu = menu; } catch(e) {}
   try { exports.menuHead = menuHead; } catch(e) {}
+  try { exports.menuPicture = menuPicture; } catch(e) {}
+  try { exports.exitButtons = exitButtons; } catch(e) {}
+  try { exports.playFace = playFace; } catch(e) {}
   try { exports.buttonsFor = buttonsFor; } catch(e) {}
   try { exports.playButtons = playButtons; } catch(e) {}
 };
@@ -3048,6 +3712,26 @@ class GameStorage {
             request.onerror = () => reject(request.error);
         });
     }
+    /** Anything else worth keeping (the characters), in the same store under an id of its own. */
+    async put(id, value) {
+        if (!this.db)
+            await this.open();
+        return new Promise((resolve, reject) => {
+            const tx = this.db.transaction(this.storeName, 'readwrite');
+            tx.objectStore(this.storeName).put({ id, value, timestamp: Date.now() });
+            tx.oncomplete = () => resolve();
+            tx.onerror = tx.onabort = () => reject(tx.error); // the disk may be full
+        });
+    }
+    async get(id) {
+        if (!this.db)
+            await this.open();
+        return new Promise((resolve, reject) => {
+            const request = this.db.transaction(this.storeName, 'readonly').objectStore(this.storeName).get(id);
+            request.onsuccess = () => resolve(request.result?.value ?? null);
+            request.onerror = () => reject(request.error);
+        });
+    }
     /** Copy the current record under another id, in one transaction. The original stays. */
     async backup() {
         if (!this.db)
@@ -3387,8 +4071,11 @@ var assetUrl = __require('assetUrl').assetUrl;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
+var pickedOne = __require('character/roster').pickedOne;
 var computeLayout = __require('ui/Layout').computeLayout;
 var menuHead = __require('ui/Layout').menuHead;
+var menuPicture = __require('ui/Layout').menuPicture;
+var playFace = __require('ui/Layout').playFace;
 var FELT = __require('ui/paint').FELT;
 var FELT_DEEP = __require('ui/paint').FELT_DEEP;
 var GOLD = __require('ui/paint').GOLD;
@@ -3404,13 +4091,17 @@ var write = __require('ui/paint').write;
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
 const number = (n) => n.toLocaleString('en-US');
 class Renderer {
-    constructor(display, assets) {
+    constructor(display, people, loaded, assets) {
+        this.people = people;
         this.faces = new Map();
         this.helpArt = {
             block: (id) => this.assets.getBlockImage(id),
             button: (id) => this.assets.getButtonImage(id),
             face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
         };
+        this.logo = new Image();
+        this.logo.onload = loaded;
+        this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
         this.ctx = display.ctx;
         this.assets = assets ?? new AssetGenerator(50);
         this.layout = computeLayout(display.width, display.height);
@@ -3442,9 +4133,16 @@ class Renderer {
         // Clear
         ctx.fillStyle = FELT_DEEP;
         ctx.fillRect(0, 0, this.width, this.height);
-        switch (renderState.help ? 0 : renderState.state) {
+        const { help, characters, asking } = renderState;
+        const covered = asking || help !== null || characters !== null;
+        switch (covered ? 0 : renderState.state) {
             case 0:
-                renderState.help?.draw(ctx, this.width, this.height, this.helpArt);
+                if (asking)
+                    this.drawExitScreen(renderState);
+                else if (help)
+                    help.draw(ctx, this.width, this.height, this.helpArt);
+                else
+                    characters?.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
                 break;
             case 1: // IDLE
                 this.drawIdleScreen(renderState);
@@ -3470,7 +4168,7 @@ class Renderer {
         }
         if (renderState.cursor)
             this.drawCursor(renderState.cursor);
-        if (!renderState.help)
+        if (!covered)
             drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
         if (renderState.notice)
             this.drawNotice(renderState.notice);
@@ -3586,7 +4284,8 @@ class Renderer {
         if (!wide) {
             const y = info.y + info.h * 0.5;
             const small = Math.max(12, bs * 0.3);
-            write(ctx, `스테이지 ${rs.stage}`, info.x, y, bs * 0.52, IVORY, 'left', 800, info.w * 0.5);
+            const face = playFace(this.layout);
+            write(ctx, `스테이지 ${rs.stage}`, face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
             write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
             write(ctx, `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
             const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
@@ -3618,6 +4317,8 @@ class Renderer {
         this.drawBoard(rs);
         this.drawTimerBar(rs);
         this.drawInfo(rs);
+        const face = playFace(this.layout);
+        this.people.draw(this.ctx, pickedOne(rs.roster), rs.mood, face.x, face.y, face.w);
         for (const b of rs.buttons)
             this.drawPlayButton(b, rs);
     }
@@ -3654,6 +4355,12 @@ class Renderer {
     drawMenu(rs) {
         for (const b of rs.buttons) {
             const cy = paintKey(this.ctx, b.x, b.y, b.w, b.h, !!b.primary, this.isPressed(b, rs));
+            if (b.id === 'character') {
+                const me = pickedOne(rs.roster), s = b.h * 0.78;
+                this.people.draw(this.ctx, me, 'normal', b.x + b.h * 0.2, cy - s / 2, s);
+                write(this.ctx, `${b.text}: ${me.name}`, b.x + (b.w + b.h) / 2, cy + 1, b.h * 0.34, INK, 'center', 800, b.w - b.h * 1.5);
+                continue;
+            }
             write(this.ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
         }
     }
@@ -3663,14 +4370,36 @@ class Renderer {
     /** 제목과 그 아래의 줄들. from 은 제목 자리에서 글이 시작되는 높이(0~1). */
     drawHead(rs, title, color, lines, from = 0.1) {
         const head = menuHead(rs.state, this.layout, rs.buttons);
-        const unit = Math.min(head.h * (0.94 - from) / (1.5 + lines.length * 0.85), this.width * 0.11);
-        const mid = this.width / 2;
+        const unit = Math.min(head.h * (0.94 - from) / (1.5 + lines.length * 0.85), head.w * 0.12, 64);
+        const mid = head.x + head.w / 2;
         write(this.ctx, title, mid, head.y + head.h * from + unit * 0.6, unit * 1.05, color, 'center', 900, head.w);
         lines.forEach(([text, c], i) => write(this.ctx, text, mid, head.y + head.h * from + unit * (1.7 + i * 0.8), Math.max(13, unit * 0.46), c, 'center', 600, head.w));
+    }
+    /** 메뉴의 그림 자리 가운데에 내 캐릭터를 그린다. 자리가 너무 좁으면 그리지 않는다. */
+    drawMe(rs, mood) {
+        const p = menuPicture(rs.state, this.layout, rs.buttons);
+        const s = Math.min(p.w, p.h);
+        if (s >= 48)
+            this.people.draw(this.ctx, pickedOne(rs.roster), mood, p.x + (p.w - s) / 2, p.y + (p.h - s) / 2, s, mood === 'happy');
+    }
+    drawLogo(rs) {
+        const img = this.logo;
+        if (!img.complete || img.naturalWidth === 0)
+            return;
+        const p = menuPicture(rs.state, this.layout, rs.buttons);
+        const k = Math.min(p.w / img.naturalWidth, p.h / img.naturalHeight);
+        const w = img.naturalWidth * k, h = img.naturalHeight * k;
+        this.ctx.drawImage(img, p.x + (p.w - w) / 2, p.y + (p.h - h) / 2, w, h);
+    }
+    drawExitScreen(rs) {
+        this.drawMe({ ...rs, state: 0 }, 'sad');
+        this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [['하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+        this.drawMenu(rs);
     }
     drawIdleScreen(rs) {
         this.drawBoard(rs);
         this.drawOverlay();
+        this.drawLogo(rs);
         this.drawRule(rs);
         this.drawHead(rs, `스테이지 ${rs.stage}`, IVORY, [['빈칸을 누르면 마주 보는 같은 그림이 사라져요', SOFT]], 0.46);
         this.drawMenu(rs);
@@ -3681,7 +4410,7 @@ class Renderer {
         const head = menuHead(rs.state, this.layout, rs.buttons);
         const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0) ?? 1);
         const s = Math.min(head.h * 0.4, head.w / 5.5);
-        const x = (this.width - s * 5) / 2, y = head.y;
+        const x = head.x + (head.w - s * 5) / 2, y = head.y;
         const mid = x + s * 2.5, cy = y + s / 2;
         for (const i of [1, 2, 3]) {
             roundRect(ctx, x + s * (i + 0.04), y + s * 0.04, s * 0.92, s * 0.92, s * 0.1);
@@ -3702,6 +4431,7 @@ class Renderer {
         ctx.drawImage(tile, x + s * 4, y, s, s);
     }
     drawPauseScreen(rs) {
+        this.drawMe(rs, 'normal');
         this.drawHead(rs, '잠깐 멈춤', IVORY, [[`스테이지 ${rs.stage}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
         this.drawMenu(rs);
         write(this.ctx, `v${BoardProfile.versionName}`, this.width - 12, this.height - 14, 12, SOFT, 'right', 500);
@@ -3709,11 +4439,13 @@ class Renderer {
     drawEndScreen(rs) {
         this.drawBoard(rs);
         this.drawOverlay();
+        this.drawMe(rs, 'happy');
         this.drawHead(rs, `스테이지 ${rs.stage} 완료!`, GOLD, [[`점수 ${number(rs.score)}`, IVORY]]);
         this.drawMenu(rs);
     }
     drawGameoverScreen(rs) {
         const best = rs.score > 0 && rs.score >= rs.highScore;
+        this.drawMe(rs, best ? 'happy' : 'sad');
         this.drawHead(rs, '게임 오버', IVORY, [
             [`스테이지 ${rs.stage}, 점수 ${number(rs.score)}`, GOLD],
             [best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
