@@ -138,13 +138,17 @@ export class Board implements IBoard {
 
   private insertPair(tile: number): boolean {
     const MAX_LOOPCOUNT = 100;
+    // 첫 타일은 왼쪽 위에만 놓는다. 그곳이 다 찼으면 빈칸을 찾는 반복이 끝나지 않는다.
+    const firstW = this.width - 3, firstH = this.height - 3;
+    if (!this.board.slice(0, firstH).some(row => row.slice(0, firstW).includes(this.EMPTY))) return false;
+
     let oneX = 0, oneY = 0, twoX = 0, twoY = 0;
     let loopCount = 0;
 
     while (loopCount < MAX_LOOPCOUNT) {
       do {
-        oneX = Math.floor(this.random() * (this.width - 3));
-        oneY = Math.floor(this.random() * (this.height - 3));
+        oneX = Math.floor(this.random() * firstW);
+        oneY = Math.floor(this.random() * firstH);
       } while (this.board[oneY][oneX] !== this.EMPTY);
 
       do {

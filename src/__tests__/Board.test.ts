@@ -209,3 +209,27 @@ describe('Board', () => {
     expect(grid[0].length).toBeGreaterThanOrEqual(8);
   });
 });
+
+describe('첫 타일을 놓는 왼쪽 위 45칸이 찼을 때', () => {
+  /** 45칸을 채운 판. 난수를 너무 많이 쓰면(끝나지 않는 반복) 던진다. */
+  function filled(): { board: Board; insert: () => boolean } {
+    let calls = 0;
+    const board = new Board(8, 12, 65, () => { if (++calls > 100000) throw new Error('never ends'); return Math.random(); });
+    for (let y = 0; y < 9; y++) for (let x = 0; x < 5; x++) board.getBoard()[y][x] = 9;
+    return { board, insert: () => (board as unknown as { insertPair(t: number): boolean }).insertPair(5) };
+  }
+
+  test('멈추지 않고 놓지 못했다고 알린다', () => {
+    const { board, insert } = filled();
+    const before = JSON.stringify(board.getBoard());
+    expect(insert()).toBe(false);
+    expect(JSON.stringify(board.getBoard())).toBe(before);
+  });
+
+  test('한 칸이라도 비면 그 칸에 놓는다', () => {
+    const { board, insert } = filled();
+    board.getBoard()[8][4] = 0;
+    expect(insert()).toBe(true);
+    expect(board.getBoard()[8][4]).toBe(5);
+  });
+});
