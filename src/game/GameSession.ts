@@ -1,8 +1,9 @@
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
-import { BoardProfile } from './BoardProfile';
+import { BoardProfile, GAME_RULES } from './BoardProfile';
 import { GameStateValue } from './GameState';
 import { Mahjong } from './Mahjong';
+import { Point, meltsAt } from './deal';
 
 export type GameAction =
   | { type: 'REMOVE'; x: number; y: number }
@@ -12,7 +13,8 @@ export type GameAction =
   | { type: 'NEW_GAME' }
   | { type: 'TRY_AGAIN' }
   | { type: 'HINT' }
-  | { type: 'CHALLENGE' }
+  /** 지나온 스테이지를 골라 한다. 하던 스테이지가 아니면 점수는 0부터다. */
+  | { type: 'STAGE'; stage: number }
   | { type: 'WIN_CONTINUE' };
 
 export interface Tile { x: number; y: number; type: number }
@@ -21,6 +23,8 @@ export type GameEvent =
   /** 짝을 지웠다. gain 은 실제로 는 만큼. cleared 면 판이 비었다(finish 를 부를 차례). */
   | {
     t: 'matched'; x: number; y: number; blocks: Tile[]; cleared: boolean;
+    /** 짝을 지우기 전의 얼음과, 그 가운데 이번에 깨진 것. */
+    ice: Point[]; melted: Point[];
     scoreGain: number; timeGain: number; hintGain: number;
   }
   | { t: 'missed'; x: number; y: number }
@@ -50,8 +54,6 @@ export class GameSession {
   /** 읽기 전용으로 쓴다. 바꾸는 일은 dispatch 로만 한다. */
   get model(): Mahjong { return this.game; }
   get state(): GameStateValue { return this.game.getState(); }
-  /** 최고 스테이지에서 시작하는 것이 새 게임과 다른가. */
-  get canChallenge(): boolean { return this.game.getGameInfo().getHighStage() > 1; }
 
   dispatch(action: GameAction): GameEvent[] {
     const game = this.game;
@@ -66,8 +68,8 @@ export class GameSession {
         return this.moved(() => game.newGame());
       case 'TRY_AGAIN':
         return this.moved(() => game.tryAgain());
-      case 'CHALLENGE':
-        return this.moved(() => game.challengeNextStage());
+      case 'STAGE':
+        return this.pickStage(action.stage);
       case 'WIN_CONTINUE':
         return game.isEndState() ? this.moved(() => game.idle()) : [];
       case 'HINT':
@@ -119,6 +121,20 @@ export class GameSession {
     this.game = game;
   }
 
+  private pickStage(stage: number): GameEvent[] {
+    const game = this.game, info = game.getGameInfo();
+    if (stage < 1 || stage > info.getHighStage()) return [];
+    return this.moved(() => {
+      const same = stage === info.getStage();
+      if (same) info.revert(); // 그 스테이지를 시작할 때로
+      const score = same ? info.getScore() : 0, hint = Math.max(GAME_RULES.firstHints, info.getHint());
+      game.startAt(stage);
+      info.setScore(score);
+      info.setHint(hint);
+      info.backup();
+    });
+  }
+
   private remove(x: number, y: number): GameEvent[] {
     const game = this.game;
     const board = game.getBoard();
@@ -129,14 +145,18 @@ export class GameSession {
     const score = game.getScore();
     const time = game.getTime();
     const hints = game.getHintCount();
+    const frozen = board.getIce();
 
     game.removeBlock(x, y);
 
+    const melts = meltsAt({ x, y }, blocks);
     const events: GameEvent[] = blocks.length === 0
       ? [{ t: 'missed', x, y }]
       : [{
         t: 'matched', x, y, blocks,
         cleared: game.isFinishGame(),
+        ice: frozen,
+        melted: frozen.filter(p => melts.has(`${p.x},${p.y}`)),
         scoreGain: game.getScore() - score,
         timeGain: game.getTime() - time,
         hintGain: game.getHintCount() - hints,

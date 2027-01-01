@@ -1,5 +1,8 @@
 import { Block } from './Block';
-import { BoardProfile, GAME_RULES, ITEM_TILES, PLAIN_TILES, TILE_GAIN } from './BoardProfile';
+import { BoardProfile, GAME_RULES, ITEM_TILES, PLAIN_TILES, TILE_GAIN, WALL } from './BoardProfile';
+import { Point, deal, matchAt, meltsAt, placeWalls } from './deal';
+import { Level, stageLevel } from './levels';
+import { seeded, shuffled } from './random';
 
 export interface IBoard {
   getBoard(): number[][];
@@ -28,151 +31,59 @@ export class Board implements IBoard {
   private blockCount: number = 0;
   private state: PlayStateCallback | null = null;
   private hintBlocks: Block[] = [];
-  private imageList: number[];
+  /** 이번 판에 나오는 그림들(아이템 말고). */
+  private palette: number[];
   private blockKind: number;
+  private ice = new Set<string>();
   private readonly EMPTY = 0;
 
   constructor(w: number, h: number, blockKind: number, private random: () => number = Math.random) {
     this.width = w;
     this.height = h;
     this.blockKind = blockKind;
-    this.board = [];
-    this.imageList = [];
-    this.initVars();
-    this.initBoard();
+    this.board = Array.from({ length: h + 1 }, () => new Array<number>(w + 1).fill(0));
+    this.palette = this.pickPalette(blockKind - ITEM_TILES.length);
   }
 
   setPlayState(state: PlayStateCallback): void {
     this.state = state;
   }
 
-  private initVars(): void {
-    this.board = Array.from({ length: this.height + 1 }, () =>
-      new Array(this.width + 1).fill(0)
-    );
+  setStage(stage: number): void { this.setLevel(stageLevel(stage)); }
+
+  /** 설계대로 판을 놓는다. 난수를 그 판의 시드로 바꾸므로, 다시 섞이는 것까지 늘 같다. */
+  setLevel(level: Level): void {
+    this.random = seeded(level.seed);
+    this.palette = this.pickPalette(level.kinds);
+    const walls = placeWalls(this.width, this.height, level.walls, this.random);
+    this.lay(this.pickTypes(level.pairs), walls, level.ice);
+  }
+
+  private pickPalette(kinds: number): number[] { return shuffled(PLAIN_TILES, this.random).slice(0, Math.max(1, kinds)); }
+
+  /** 짝마다 놓을 그림. 가끔 아이템이 섞인다. */
+  private pickTypes(pairs: number): number[] {
+    const from = shuffled(this.palette, this.random);
+    return Array.from({ length: pairs }, (_, i) => this.random() < GAME_RULES.itemShare
+      ? ITEM_TILES[Math.floor(this.random() * ITEM_TILES.length)]
+      : from[i % from.length]);
+  }
+
+  private lay(types: number[], walls: readonly Point[], iceCount: number): void {
+    const made = deal(this.width, this.height, types, walls, iceCount, this.random);
+    this.board = made.board;
+    this.ice = new Set(made.ice.map(p => `${p.x},${p.y}`));
+    this.blockCount = made.solution.length * 2;
     this.hintBlocks = [];
-    this.shuffleImageList();
   }
 
-  /**
-   * 자리(1..blockKind)마다 쓸 타일을 정한다. 아이템 타일은 늘 모두 들어가고 나머지 자리만 전체 타일에서 뽑는다:
-   * 타일을 아무리 더해도 아이템이 나올 확률은 그대로다. 그 밖의 번호(힌트, 난희)는 자기 자신이다.
-   */
-  private shuffleImageList(): void {
-    const plain = this.shuffled(PLAIN_TILES).slice(0, Math.max(0, this.blockKind - ITEM_TILES.length));
-    const slots = this.shuffled([...ITEM_TILES, ...plain]).slice(0, this.blockKind);
-    this.imageList = Array.from({ length: BoardProfile.NANHEE + 1 }, (_, i) => i);
-    slots.forEach((tile, i) => { this.imageList[i + 1] = tile; });
+  private walls(): Point[] {
+    return this.board.flatMap((row, y) => row.map((type, x) => ({ x, y, type }))).filter(c => c.type === WALL);
   }
 
-  private shuffled(list: readonly number[]): number[] {
-    const out = [...list];
-    for (let i = out.length - 1; i > 0; i--) {
-      const j = Math.floor(this.random() * (i + 1));
-      [out[i], out[j]] = [out[j], out[i]];
-    }
-    return out;
-  }
-
-  private initBoard(): void {
-    for (let i = 0; i <= this.height; i++) {
-      for (let j = 0; j <= this.width; j++) {
-        this.board[i][j] = 0;
-      }
-    }
-    this.blockCount = 0;
-  }
-
-  setStage(stage: number): void {
-    this.initBoard();
-    this.shuffleImageList();
-    this.hintBlocks = [];
-
-    const blockStart = 1;
-    let blockTypeRange = Math.floor(this.random() * 15) + 8 + stage;
-    if (blockTypeRange > this.blockKind) blockTypeRange = this.blockKind;
-
-    let loopCount = 1000;
-    const maxBlockCount = Math.floor(this.width * this.height * 0.35);
-    stage = stage <= maxBlockCount ? stage : maxBlockCount;
-
-    while (stage > 0 && loopCount > 0) {
-      if (this.insertBlockRange(blockStart, blockTypeRange)) {
-        stage--;
-        this.blockCount += 2;
-      }
-      loopCount--;
-    }
-  }
-
-  private setNanheeStage(): void {
-    const currentCount = this.blockCount;
-    this.initBoard();
-    this.hintBlocks = [];
-
-    if (this.insertBlockType(BoardProfile.NANHEE)) {
-      this.blockCount += 2;
-    }
-
-    const blockStart = 1;
-    const blockTypeRange = this.blockKind;
-    let loopCount = 100;
-
-    while (this.blockCount < currentCount && --loopCount > 0) {
-      if (this.insertBlockRange(blockStart, blockTypeRange)) {
-        this.blockCount += 2;
-      }
-    }
-  }
-
-  private insertBlockRange(blockStart: number, blockTypeRange: number): boolean {
-    let blockType = (Math.floor(this.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
-    if (blockType === this.EMPTY) blockType = this.EMPTY + 1;
-    return this.insertBlockType(blockType);
-  }
-
-  /** blockType 은 자리 번호다: 이번 판에 그 자리를 맡은 타일이 놓인다. */
-  private insertBlockType(blockType: number): boolean {
-    return this.insertPair(blockType < this.imageList.length ? this.imageList[blockType] : blockType);
-  }
-
-  private insertPair(tile: number): boolean {
-    const MAX_LOOPCOUNT = 100;
-    // 첫 타일은 왼쪽 위에만 놓는다. 그곳이 다 찼으면 빈칸을 찾는 반복이 끝나지 않는다.
-    const firstW = this.width - 3, firstH = this.height - 3;
-    if (!this.board.slice(0, firstH).some(row => row.slice(0, firstW).includes(this.EMPTY))) return false;
-
-    let oneX = 0, oneY = 0, twoX = 0, twoY = 0;
-    let loopCount = 0;
-
-    while (loopCount < MAX_LOOPCOUNT) {
-      do {
-        oneX = Math.floor(this.random() * firstW);
-        oneY = Math.floor(this.random() * firstH);
-      } while (this.board[oneY][oneX] !== this.EMPTY);
-
-      do {
-        twoX = Math.floor(this.random() * (this.width - oneX)) + oneX;
-        twoY = Math.floor(this.random() * (this.height - oneY)) + oneY;
-      } while (this.board[twoY][twoX] !== this.EMPTY);
-
-      if (!this.isClosedBlock(oneX, oneY, twoX, twoY)) break;
-      loopCount++;
-    }
-
-    if (loopCount >= MAX_LOOPCOUNT) return false;
-
-    this.board[oneY][oneX] = tile;
-    this.board[twoY][twoX] = tile;
-    return true;
-  }
-
-  private isClosedBlock(oneX: number, oneY: number, twoX: number, twoY: number): boolean {
-    return ((twoX - oneX === 1) && (twoY === oneY)) ||
-           ((oneX - twoX === 1) && (twoY === oneY)) ||
-           ((twoX === oneX) && (twoY - oneY === 1)) ||
-           ((twoX === oneX) && (oneY - twoY === 1)) ||
-           ((twoX === oneX) && (twoY === oneY));
+  /** 얼어 있는 빈칸들. */
+  getIce(): Point[] {
+    return [...this.ice].map(k => k.split(',').map(Number)).map(([x, y]) => ({ x, y }));
   }
 
   getBoard(): number[][] { return this.board; }
@@ -185,6 +96,7 @@ export class Board implements IBoard {
     let count = 0;
 
     if (removeBlocks.length > 0) {
+      for (const k of meltsAt({ x, y }, removeBlocks)) this.ice.delete(k);
       this.blockCount -= removeBlocks.length;
       for (const block of removeBlocks) {
         if (this.state) this.processItem(block);
@@ -251,30 +163,17 @@ export class Board implements IBoard {
     return !this.isClear() && !this.isRemovable();
   }
 
-  /** 막힌 판을 다시 놓는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
+  /** 막힌 판을 다시 놓는다. 돌은 그대로 있고 얼음은 녹는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
   shuffle(timeLeft = Infinity): boolean {
-    const currentCount = this.blockCount;
-    let maxCount = 100;
-
-    if (currentCount <= GAME_RULES.nanheeAt) {
-      this.setNanheeStage();
-      return true;
+    const pairs = this.blockCount / 2;
+    if (this.blockCount <= GAME_RULES.nanheeAt) {
+      this.lay([BoardProfile.NANHEE, ...this.pickTypes(pairs - 1)], this.walls(), 0);
+    } else if (!this.isRemovable()) {
+      // 덤으로 한 쌍. 급할 때는 시간 타일이다
+      const extra = timeLeft <= GAME_RULES.rescueTime ? BoardProfile.SMALL_TIMER : this.pickTypes(1)[0];
+      this.lay([extra, ...this.pickTypes(pairs)], this.walls(), 0);
     }
-
-    while (!this.isRemovable() && maxCount > 0) {
-      this.setStage(Math.floor(currentCount / 2));
-      this.addExtraPair(timeLeft <= GAME_RULES.rescueTime);
-      maxCount--;
-    }
-
-    return maxCount > 0;
-  }
-
-  /** 덤으로 한 쌍. 급할 때는 진짜 시간 타일, 아니면 이번 판의 그림 하나다. */
-  private addExtraPair(rescue: boolean): void {
-    if (rescue ? this.insertPair(BoardProfile.SMALL_TIMER) : this.insertBlockType(BoardProfile.SMALL_TIMER)) {
-      this.blockCount += 2;
-    }
+    return true;
   }
 
   isRemovable(): boolean {
@@ -287,81 +186,14 @@ export class Board implements IBoard {
     return false;
   }
 
+  /** 그 칸을 누르면 사라질 그림들. 얼어 있는 칸은 누를 수 없다. */
   getRemovableBlocks(x: number, y: number): Block[] {
-    const removableBlocks: Block[] = [];
-
-    if (x < 0 || x >= this.width || y < 0 || y >= this.height) return removableBlocks;
-    if (this.board[y][x] !== this.EMPTY) return removableBlocks;
-
-    const north = new Block();
-    const west = new Block();
-    const south = new Block();
-    const east = new Block();
-
-    // Search East
-    for (let i = x, far = 0; i < this.width; i++, far++) {
-      if (this.board[y][i] !== this.EMPTY) {
-        east.set(this.board[y][i], i, y, far);
-        break;
-      }
-    }
-
-    // Search West
-    for (let i = x, far = 0; i >= 0; i--, far++) {
-      if (this.board[y][i] !== this.EMPTY) {
-        west.set(this.board[y][i], i, y, far);
-        break;
-      }
-    }
-
-    // Search North
-    for (let j = y, far = 0; j >= 0; j--, far++) {
-      if (this.board[j][x] !== this.EMPTY) {
-        north.set(this.board[j][x], x, j, far);
-        break;
-      }
-    }
-
-    // Search South
-    for (let j = y, far = 0; j < this.height; j++, far++) {
-      if (this.board[j][x] !== this.EMPTY) {
-        south.set(this.board[j][x], x, j, far);
-        break;
-      }
-    }
-
-    // Match pairs
-    if (north.type !== this.EMPTY) {
-      if (north.type === east.type) {
-        removableBlocks.push(north.clone(), east.clone());
-        east.type = this.EMPTY;
-      } else if (north.type === south.type) {
-        removableBlocks.push(north.clone(), south.clone());
-        south.type = this.EMPTY;
-      } else if (north.type === west.type) {
-        removableBlocks.push(north.clone(), west.clone());
-        west.type = this.EMPTY;
-      }
-    }
-
-    if (east.type !== this.EMPTY) {
-      if (east.type === south.type) {
-        removableBlocks.push(east.clone(), south.clone());
-        south.type = this.EMPTY;
-      } else if (east.type === west.type) {
-        removableBlocks.push(east.clone(), west.clone());
-        west.type = this.EMPTY;
-      }
-    }
-
-    if (south.type !== this.EMPTY) {
-      if (south.type === west.type) {
-        removableBlocks.push(south.clone(), west.clone());
-        west.type = this.EMPTY;
-      }
-    }
-
-    return removableBlocks;
+    if (this.ice.has(`${x},${y}`)) return [];
+    return matchAt(this.board, this.width, this.height, x, y).map(t => {
+      const b = new Block();
+      b.set(t.type, t.x, t.y, Math.abs(t.x - x) + Math.abs(t.y - y));
+      return b;
+    });
   }
 
   // Serialization for save/load
@@ -372,6 +204,8 @@ export class Board implements IBoard {
       board: this.board.map(row => [...row]),
       blockCount: this.blockCount,
       blockKind: this.blockKind,
+      ice: this.getIce().map(({ x, y }) => [x, y]),
+      palette: [...this.palette],
     };
   }
 
@@ -382,5 +216,8 @@ export class Board implements IBoard {
     this.blockKind = data.blockKind as number;
     this.board = (data.board as number[][]).map((row: number[]) => [...row]);
     this.hintBlocks = [];
+    // 1.1.0 까지의 저장에는 없다
+    this.ice = new Set(((data.ice as number[][] | undefined) ?? []).map(([x, y]) => `${x},${y}`));
+    this.palette = (data.palette as number[] | undefined) ?? this.pickPalette(this.blockKind - ITEM_TILES.length);
   }
 }

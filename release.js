@@ -14,6 +14,9 @@ const assets = {};
 for (const dir of ASSET_DIRS) {
   for (const file of fs.readdirSync(path.join(__dirname, 'assets', dir)).sort()) {
     const mime = MIME[path.extname(file).toLowerCase()];
+    // 새 그림으로 바뀐 옛 타일은 게임이 읽지 않는다. block99 는 99번이 아니라 난희(67번)의 그림이다
+    const old = dir === 'blocks' ? Number(/^block(\d+)\.png$/.exec(file)?.[1] ?? NaN) : NaN;
+    if (old === 0 || (old <= 65 && fs.existsSync(path.join(__dirname, 'assets/tiles', `${old}.webp`)))) continue;
     if (!mime) throw new Error(`assets/${dir}/${file}: unknown file type`);
     const data = fs.readFileSync(path.join(__dirname, 'assets', dir, file));
     assets[`assets/${dir}/${file}`] = `data:${mime};base64,${data.toString('base64')}`;

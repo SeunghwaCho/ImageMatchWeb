@@ -24,6 +24,7 @@ export interface FloatText { x: number; y: number; text: string; color: string; 
 export interface Banner { text: string; color: string; born: number; ms: number }
 
 const SPARKS = ['#ffffff', '#ffe9a8', '#ffd76a', '#7fe7ff'];
+const ICE = ['#ffffff', '#d6f6ff', '#9fdcf2', '#6fbfe0'];
 const CONFETTI = ['#ff5d73', '#ffd23c', '#4fc3ff', '#63c44a', '#a77af5', '#ffffff'];
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
@@ -114,6 +115,12 @@ export class Effects {
 
   sparkle(real: number, x: number, y: number, count = 14): void {
     if (!this.calm()) this.burst(this.now(real), x + 0.5, y + 0.5, count, ['#ffd23c', '#fff6c0', '#ff9ad5'], 3);
+  }
+
+  /** 얼음이 깨진다. */
+  crack(real: number, cells: { x: number; y: number }[]): void {
+    if (this.calm()) return;
+    for (const c of cells) this.burst(this.now(real), c.x + 0.5, c.y + 0.5, 9, ICE, 2.6);
   }
 
   /** 그 칸의 타일을 그릴 크기(1 = 그대로). */

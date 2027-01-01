@@ -95,11 +95,21 @@ describe('Mahjong', () => {
     expect(gameInfo.getScore()).toBe(500);
   });
 
-  test('challengeNextStage goes to highest stage', () => {
-    const gameInfo = game.getGameInfo();
-    gameInfo.setHighStage(10);
-    game.challengeNextStage();
-    expect(game.getStage()).toBe(10);
+  test('한 번 더: 새 게임 뒤에는 앞 게임의 힌트가 되살아나지 않는다', () => {
+    game.startAt(20);
+    game.getGameInfo().setHint(9);
+    game.getGameInfo().backup();
+    game.newGame();
+    game.tryAgain();
+    expect(game.getHintCount()).toBe(3);
+  });
+
+  test('마지막 스테이지를 깨면 다시 마지막 스테이지다', () => {
+    game.startAt(1123);
+    game.play();
+    game.winState();
+    game.idle();
+    expect(game.getStage()).toBe(1123);
   });
 
   test('updateHint only works in PLAY state', () => {

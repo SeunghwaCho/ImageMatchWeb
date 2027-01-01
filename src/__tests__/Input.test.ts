@@ -14,7 +14,7 @@ describe('Layout', () => {
   test.each(SIZES)('%s: 모든 단추가 화면 안에 있고 겹치지 않는다', (_n, w, h) => {
     const l = computeLayout(w, h);
     for (const state of STATES) {
-      const list = buttonsFor(state, l, true);
+      const list = buttonsFor(state, l);
       for (const b of list) {
         expect(b.x).toBeGreaterThanOrEqual(0);
         expect(b.y).toBeGreaterThanOrEqual(0);
@@ -30,7 +30,7 @@ describe('Layout', () => {
   test.each(SIZES)('%s: 판과 시간 막대와 점수 자리가 화면 안에 있고 겹치지 않는다', (_n, w, h) => {
     const l = computeLayout(w, h);
     const board = { x: l.startX, y: l.startY, w: l.endX - l.startX, h: l.endY - l.startY };
-    const all = [board, l.timer, l.info, ...buttonsFor(GameStateType.PLAY, l, true)];
+    const all = [board, l.timer, l.info, ...buttonsFor(GameStateType.PLAY, l)];
     for (const r of all) {
       expect(Math.min(r.x, r.y)).toBeGreaterThanOrEqual(0);
       expect(r.x + r.w).toBeLessThanOrEqual(w);
@@ -49,7 +49,7 @@ describe('Layout', () => {
     for (const [, w, h] of SIZES) {
       const l = computeLayout(w, h);
       for (const state of STATES.filter(s => s !== GameStateType.PLAY)) {
-        const list = buttonsFor(state, l, true);
+        const list = buttonsFor(state, l);
         const head = menuHead(state, l, list);
         expect(head.y).toBeGreaterThanOrEqual(0);
         expect(head.y + head.h).toBeLessThanOrEqual(list[0].y + 0.01);
@@ -66,11 +66,14 @@ describe('Layout', () => {
     expect(cellAt(l, { x: l.startX, y: l.startY - 1 })).toBeNull();
   });
 
-  test('도전 단추는 최고 스테이지가 2 이상일 때만 있다', () => {
+  test('오늘의 퍼즐에는 스테이지의 일을 하는 단추가 없고, 언제든 돌아갈 수 있다', () => {
     const l = computeLayout(884, 1104);
-    const ids = (c: boolean): string[] => buttonsFor(GameStateType.PAUSE, l, c).map(b => b.id);
-    expect(ids(false)).not.toContain('challenge');
-    expect(ids(true)).toContain('challenge');
+    for (const state of STATES.filter(s => s !== GameStateType.PLAY)) {
+      const ids = buttonsFor(state, l, true).map(b => b.id);
+      expect(ids).toContain('leave');
+      for (const id of ['newgame', 'win', 'stages', 'daily']) expect(ids).not.toContain(id);
+      expect(buttonsFor(state, l).map(b => b.id)).not.toContain('leave');
+    }
   });
 });
 
@@ -82,14 +85,14 @@ describe('InputRouter', () => {
   beforeEach(() => {
     state = GameStateType.PLAY;
     sent = [];
-    router = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout, true) }), c => { if (c.type !== 'CURSOR_MOVED') sent.push(c); });
+    router = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout) }), c => { if (c.type !== 'CURSOR_MOVED') sent.push(c); });
   });
   const tap = (x: number, y: number, dx = 0): void => {
     router.emit({ t: 'down', x, y });
     router.emit({ t: 'up', x: x + dx, y });
   };
   const center = (id: string): [number, number] => {
-    const b = buttonsFor(state, layout, true).find(k => k.id === id)!;
+    const b = buttonsFor(state, layout).find(k => k.id === id)!;
     return [b.x + b.w / 2, b.y + b.h / 2];
   };
 
@@ -110,6 +113,8 @@ describe('InputRouter', () => {
     state = GameStateType.END;
     tap(3, 3);
     expect(sent).toEqual([{ type: 'WIN_CONTINUE' }]);
+    tap(...center('again'));
+    expect(sent[1]).toEqual({ type: 'TRY_AGAIN' });
   });
 
   test('멀리 끌거나, 취소되거나, 막혀 있으면 누른 것이 아니다', () => {
@@ -175,7 +180,7 @@ describe('InputRouter', () => {
   test('넓은 화면에서는 맨 오른쪽에서 옆의 단추로 갔다 돌아온다', () => {
     const wide = computeLayout(1920, 1080);
     const got: AppCommand[] = [];
-    const r = new InputRouter(() => ({ state, layout: wide, buttons: buttonsFor(state, wide, true) }), c => { if (c.type !== 'CURSOR_MOVED') got.push(c); });
+    const r = new InputRouter(() => ({ state, layout: wide, buttons: buttonsFor(state, wide) }), c => { if (c.type !== 'CURSOR_MOVED') got.push(c); });
     const go = (dx: number, dy: number, n = 1): void => { for (let i = 0; i < n; i++) r.emit({ t: 'move', dx, dy }); };
     go(0, 1, 20); // 맨 아래에서 더 내려가지 않는다
     r.emit({ t: 'press' });
@@ -199,15 +204,25 @@ describe('InputRouter', () => {
   test('모든 화면의 모든 단추에 글쇠만으로 갈 수 있다', () => {
     for (const st of STATES) {
       state = st;
-      const all = buttonsFor(st, layout, true).map(b => b.command.type);
-      sent = [];
-      move(0, 1, 30);
-      if (st === GameStateType.PLAY) move(-1, 0, 5); else move(0, -1, 5);
-      for (let i = 0; i < all.length; i++) {
-        router.emit({ t: 'press' });
-        if (st === GameStateType.PLAY) move(1, 0); else move(0, 1);
+      const want = buttonsFor(st, layout).map(b => b.id);
+      // 길마다 처음부터 다시 걸어 닿는 곳을 모두 찾는다
+      const walk = (path: number[]): string => {
+        const r = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout) }), () => undefined);
+        if (st === GameStateType.PLAY) for (let i = 0; i < 9; i++) r.emit({ t: 'move', dx: 0, dy: 1 });
+        else r.emit({ t: 'move', dx: 0, dy: -1 });
+        for (const m of path) r.emit({ t: 'move', dx: [1, 0, -1, 0][m], dy: [0, 1, 0, -1][m] });
+        const at = r.cursorRect!;
+        return buttonsFor(st, layout).find(b => b.x === at.x && b.y === at.y)?.id ?? 'board';
+      };
+      const seen = new Set([walk([])]);
+      const queue: number[][] = [[]];
+      for (let path = queue.shift(); path; path = queue.shift()) {
+        for (const m of [0, 1, 2, 3]) {
+          const id = walk([...path, m]);
+          if (!seen.has(id) && id !== 'board') { seen.add(id); queue.push([...path, m]); }
+        }
       }
-      expect(sent.map(c => c.type)).toEqual(all);
+      expect(want.filter(id => !seen.has(id))).toEqual([]);
     }
   });
 

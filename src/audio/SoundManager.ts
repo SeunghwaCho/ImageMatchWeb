@@ -28,6 +28,7 @@ const SOUNDS = {
   },
   item_time: { volume: 0.4, fallback: [{ freq: 660, duration: 0.1 }, { freq: 1320, duration: 0.2, delay: 0.1 }] },
   item_hint: { volume: 0.45, fallback: [{ freq: 1568, duration: 0.1 }, { freq: 2350, duration: 0.2, delay: 0.1 }] },
+  ice: { volume: 0.4, fallback: [{ freq: 2400, duration: 0.05, volume: 0.06 }, { freq: 1800, duration: 0.12, volume: 0.05, delay: 0.04 }] },
   reshuffle: { volume: 0.5, fallback: [{ freq: 300, duration: 0.1 }, { freq: 500, duration: 0.1, delay: 0.08 }] },
   nanhee: { volume: 0.6, fallback: [{ freq: 659, duration: 0.2 }, { freq: 1319, duration: 0.4, delay: 0.2 }] },
   tick: { volume: 0.5, fallback: [{ freq: 880, duration: 0.08, type: 'square', volume: 0.06 }] },

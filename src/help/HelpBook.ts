@@ -2,15 +2,16 @@
 // 글자는 화면이 허락하는 한 크게 놓는다. 읽을 만한 크기로 다 들어가지 않으면 글자를 줄이지 않고 쪽을 몇 장면으로 나눈다.
 // 낮고 넓은 화면에서는 책을 펼친 것처럼 두 단으로 놓는다. 스크롤은 없다.
 import { Board } from '../game/Board';
-import { BoardProfile } from '../game/BoardProfile';
+import { BoardProfile, WALL } from '../game/BoardProfile';
 import { Button } from '../ui/Layout';
 import { roundRect } from '../ui/paint';
-import { BOARD_TILES, BoardFig, Face, Fig, HELP_PAGES, HelpBlock, HelpPage } from './pages';
+import { BOARD_TILES, BoardFig, Face, Fig, HELP_PAGES, HelpBlock, HelpPage, ICE, STONE } from './pages';
 
 /** 글자의 폭(px). 그리는 쪽과 시험이 저마다 준다. */
 export type Measure = (text: string, px: number, bold: boolean) => number;
 export interface HelpArt {
   block(id: number): CanvasImageSource;
+  cell(what: 'wall' | 'ice'): CanvasImageSource;
   button(id: string): CanvasImageSource | undefined;
   face(f: Face): HTMLImageElement | undefined;
 }
@@ -55,9 +56,13 @@ export function wrap(text: string, width: number, px: number, bold: boolean, mea
 
 /** 그 그림에서 누르면 사라지는 타일들. 진짜 규칙으로 센다. */
 export function solve(fig: BoardFig): { x: number; y: number }[] {
-  const b = new Board(fig.rows[0].length, fig.rows.length, BoardProfile.blockKind);
-  const grid = b.getBoard();
-  fig.rows.forEach((r, y) => [...r].forEach((c, x) => { grid[y][x] = BOARD_TILES[c] ?? 0; }));
+  const width = fig.rows[0].length, height = fig.rows.length;
+  const b = new Board(width, height, BoardProfile.blockKind);
+  b.fromJSON({
+    width, height, blockCount: 0, blockKind: BoardProfile.blockKind,
+    board: fig.rows.map(r => [...r].map(c => (c === STONE ? WALL : BOARD_TILES[c] ?? 0))),
+    ice: fig.rows.flatMap((r, y) => [...r].flatMap((c, x) => (c === ICE ? [[x, y]] : []))),
+  });
   return b.getRemovableBlocks(...fig.tap).map(({ x, y }) => ({ x, y }));
 }
 
@@ -415,6 +420,7 @@ function drawFig({ ctx, art }: Pen, f: Fig, x: number, y: number, cell: number):
   }
   f.rows.forEach((r, j) => [...r].forEach((c, i) => {
     ctx.drawImage(art.block(0), x + i * cell, y + j * cell, cell, cell);
+    if (c === STONE || c === ICE) ctx.drawImage(art.cell(c === STONE ? 'wall' : 'ice'), x + i * cell, y + j * cell, cell, cell);
     if (BOARD_TILES[c]) ctx.drawImage(art.block(BOARD_TILES[c]), x + i * cell, y + j * cell, cell, cell);
   }));
   const mid = (v: number): number => (v + 0.5) * cell;

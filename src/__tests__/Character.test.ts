@@ -126,14 +126,14 @@ describe('메뉴의 그림과 게임 중의 얼굴', () => {
   test.each(SIZES)('%s: 그림은 화면 안에 있고 제목, 단추와 겹치지 않는다', (_n, w, h) => {
     const l = computeLayout(w, h);
     const { IDLE, PAUSE, END, GAMEOVER, NONE } = GameStateType;
-    for (const state of [IDLE, PAUSE, END, GAMEOVER, NONE]) {
-      const list = state === NONE ? exitButtons(l) : buttonsFor(state, l, true);
+    for (const state of [IDLE, PAUSE, END, GAMEOVER, NONE]) for (const daily of [false, true]) {
+      const list = state === NONE ? exitButtons(l) : buttonsFor(state, l, daily);
       const all = [menuPicture(state, l, list), menuHead(state, l, list), ...list];
       all.forEach(r => inside(r, w, h));
       apart(all);
     }
     // 로고는 읽을 수 있을 만큼 크다
-    const logo = menuPicture(IDLE, l, buttonsFor(IDLE, l, true));
+    const logo = menuPicture(IDLE, l, buttonsFor(IDLE, l));
     expect(Math.min(logo.w, logo.h * 1.43)).toBeGreaterThan(200);
   });
 
@@ -167,6 +167,5 @@ describe('옛 앱의 기록', () => {
     const s = new GameSession();
     s.adopt({ highScore: 999999999, highStage: 99999 });
     expect([s.model.getStage(), s.model.getScore(), s.model.getHighScore(), s.model.getGameInfo().getHighStage()]).toEqual([1, 0, 99999999, 1123]);
-    expect(s.canChallenge).toBe(true);
   });
 });

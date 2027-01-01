@@ -7,7 +7,8 @@ export interface Point { x: number; y: number }
 export interface Rect extends Point { w: number; h: number }
 
 export type ButtonId =
-  | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'challenge' | 'win' | 'help'
+  | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'win' | 'again' | 'help'
+  | 'daily' | 'leave' | 'stages' | 'stages-close' | 'stages-prev' | 'stages-next' | `stage-${number}`
   | 'help-close' | 'help-prev' | 'help-next' | 'help-list' | `help-page-${number}`
   | 'character' | `char-${string}` | 'exit-stay' | 'exit-leave';
 
@@ -79,19 +80,21 @@ interface Menu {
   head: Rect;
   /** 그림의 자리: 시작 화면은 로고, 나머지는 내 캐릭터. */
   picture: Rect;
-  at: (i: number) => Rect;
+  /** i 째 줄에서 of 개 가운데 j 째 자리. */
+  at: (i: number, j?: number, of?: number) => Rect;
 }
 
-/** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 개. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
+/** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 줄. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
 function menu(state: GameStateValue, l: Layout, count: number): Menu {
   const idle = state === GameStateType.IDLE;
   const side = l.wide ? l.width * 0.46 : 0; // 그림이 차지하는 왼쪽
   const room = l.width - side;
-  const w = Math.min(room * 0.74, 340);
+  const w = Math.min(room * 0.84, 360);
   const h = clamp(l.height * 0.075, 44, 64);
   const step = h * 1.26;
   const buttons = step * count - (step - h);
-  const headH = idle ? clamp(l.height * 0.2, 84, 190) : clamp(l.height * 0.2, 84, 170);
+  // 그림이 옆에 서면 제목이 높이를 더 쓸 수 있다
+  const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24);
   // 그림은 남는 높이만큼만 커진다
   const free = l.height - headH - buttons - 24;
   const pictureH = l.wide ? 0 : clamp(free, 0, idle ? Math.min(l.height * 0.34, (l.width - 32) * 0.72) : Math.min(l.height * 0.2, 190));
@@ -102,14 +105,19 @@ function menu(state: GameStateValue, l: Layout, count: number): Menu {
   return {
     picture: l.wide ? { x: 16, y: (l.height - tall) / 2, w: side - 24, h: tall } : { x: 16, y: top, w: l.width - 32, h: pictureH },
     head: { x: side + 16, y: top + pictureH + gap, w: room - 32, h: headH },
-    at: i => ({ x, y: top + pictureH + gap + headH + step * i, w, h }),
+    at: (i, j = 0, of = 1) => {
+      const one = (w - (step - h) * (of - 1)) / of;
+      return { x: x + (one + step - h) * j, y: top + pictureH + gap + headH + step * i, w: one, h };
+    },
   };
 }
 
+const rowsOf = (buttons: Button[]): number => new Set(buttons.map(b => b.y)).size;
+
 /** 메뉴 화면의 제목 자리. */
-export const menuHead = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, buttons.length).head;
+export const menuHead = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, rowsOf(buttons)).head;
 /** 메뉴 화면의 그림 자리. */
-export const menuPicture = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, buttons.length).picture;
+export const menuPicture = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, rowsOf(buttons)).picture;
 
 /** 앱을 닫을지 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. */
 export function exitButtons(l: Layout): Button[] {
@@ -128,26 +136,27 @@ export function playFace(l: Layout): Rect {
   return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
 
-/** 그 상태의 화면에 있는 단추들. */
-export function buttonsFor(state: GameStateValue, l: Layout, canChallenge: boolean): Button[] {
+/** 그 상태의 화면에 있는 단추들. daily 는 오늘의 퍼즐을 하는 중인가. */
+export function buttonsFor(state: GameStateValue, l: Layout, daily = false): Button[] {
   if (state === GameStateType.PLAY) return playButtons(l);
 
-  const newGame: Entry = ['newgame', '새 게임', { type: 'NEW_GAME' }];
-  const rest: Entry[] = [
-    ...(canChallenge ? [['challenge', '도전', { type: 'CHALLENGE' }] as Entry] : []),
-    ['help', '도움말', { type: 'HELP', to: 'open' }],
-  ];
-  const list: Entry[] =
-    state === GameStateType.PAUSE ? [['resume', '이어 하기', { type: 'RESUME' }], newGame, ...rest]
-    : state === GameStateType.END ? [['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]]
-    : state === GameStateType.GAMEOVER ? [['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], newGame, ...rest]
-    : [['start', '시작', { type: 'PLAY' }], ['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], rest[rest.length - 1]];
-  const { at } = menu(state, l, list.length);
-  return list.map(([id, text, command], i) => ({
-    id, text, command, primary: i === 0, ...at(i),
-    // Anywhere on the screen continues
+  const start: Entry = ['start', '시작', { type: 'PLAY' }], resume: Entry = ['resume', '이어 하기', { type: 'RESUME' }];
+  const retry: Entry = ['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], again: Entry = ['again', '다시 하기', { type: 'TRY_AGAIN' }];
+  const leave: Entry = ['leave', '처음 화면', { type: 'DAILY', to: 'leave' }], help: Entry = ['help', '도움말', { type: 'HELP', to: 'open' }];
+  const stages: Entry = ['stages', '스테이지', { type: 'STAGES', to: 'open' }], fresh: Entry = ['newgame', '새 게임', { type: 'NEW_GAME' }];
+  const { PAUSE, END, GAMEOVER } = GameStateType;
+  const rows: Entry[][] = daily
+    ? (state === PAUSE ? [[resume], [leave]] : state === END ? [[leave], [again]] : state === GAMEOVER ? [[retry], [leave]] : [[start], [leave]])
+    : state === PAUSE ? [[resume], [stages, fresh], [help]]
+    : state === END ? [[['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]], [again]]
+    : state === GAMEOVER ? [[retry], [stages, fresh], [help]]
+    : [[start], [['daily', '오늘의 퍼즐', { type: 'DAILY', to: 'open' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], help]];
+  const { at } = menu(state, l, rows.length);
+  return rows.flatMap((row, i) => row.map(([id, text, command], j) => ({
+    id, text, command, primary: i === 0, ...at(i, j, row.length),
+    // 단추 밖의 아무 데나 눌러도 넘어간다
     ...(id === 'win' ? { hit: { x: 0, y: 0, w: l.width, h: l.height } } : {}),
-  }));
+  })));
 }
 
 type Entry = [ButtonId, string, AppCommand];

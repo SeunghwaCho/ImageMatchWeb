@@ -32,5 +32,9 @@ export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'
   | { type: 'HELP'; to: 'open' | 'close' | 'next' | 'prev' | 'contents' | number }
   | { type: 'CHARACTER'; to: 'open' | 'close' | 'add' | 'remove' }
   | { type: 'CHARACTER'; to: 'pick'; id: string }
+  /** 스테이지를 고르는 화면. 고르는 일은 GameAction 의 STAGE 다. */
+  | { type: 'STAGES'; to: 'open' | 'close' | 'next' | 'prev' }
+  /** 오늘의 퍼즐로 가거나 돌아온다. */
+  | { type: 'DAILY'; to: 'open' | 'leave' }
   /** 앱을 닫을지 묻는 화면의 답. */
   | { type: 'EXIT'; to: 'stay' | 'leave' };

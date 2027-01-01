@@ -10,9 +10,13 @@ import { Mood, Roster, add, firstRoster, pick, pickedOne, readRoster, remove } f
 import { CanvasDisplay, Display } from './display/Display';
 import { Combo } from './fx/Combo';
 import { Effects } from './fx/Effects';
-import { BoardProfile } from './game/BoardProfile';
+import { BoardProfile, WALL } from './game/BoardProfile';
 import { GameEvent, GameSession, Tile } from './game/GameSession';
 import { GameStateType, GameStateValue } from './game/GameState';
+import { Mahjong } from './game/Mahjong';
+import { Records } from './game/Records';
+import { Point } from './game/deal';
+import { dailyLevel, dayKey } from './game/levels';
 import { HelpBook, fontOf } from './help/HelpBook';
 import { AppCommand } from './input/Command';
 import { InputRouter, InputView } from './input/InputRouter';
@@ -24,6 +28,7 @@ import { SaveKeeper } from './storage/SaveKeeper';
 import { AssetGenerator } from './ui/AssetGenerator';
 import { Layout, buttonsFor, computeLayout, exitButtons } from './ui/Layout';
 import { Renderer } from './ui/Renderer';
+import { StageScreen } from './ui/StageScreen';
 
 type Matched = Extract<GameEvent, { t: 'matched' }>;
 type Reshuffled = Extract<GameEvent, { t: 'reshuffled' }>;
@@ -37,11 +42,20 @@ const WORRY_TIME = 5;
 /** 마지막 짝이 터지는 것을 보여 준 뒤에 이긴 화면으로 간다. */
 const CLEAR_PAUSE_MS = 480;
 const COMMAND_SOUNDS: Partial<Record<AppCommand['type'], SoundName>> = {
-  PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', CHALLENGE: 'click', WIN_CONTINUE: 'click',
+  PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', STAGE: 'click', WIN_CONTINUE: 'click',
 };
 
 export class App {
-  private session = new GameSession();
+  /** 스테이지를 차례로 깨는 게임. 저장하는 것은 이것뿐이다. */
+  private main = new GameSession();
+  /** 하고 있는 오늘의 퍼즐. 자정이 지나도 연 날의 퍼즐이다. 한 판이 1분이라 저장하지 않는다. */
+  private daily: { day: string; session: GameSession } | null = null;
+  private records = new Records();
+  /** 기록을 읽지 못했으면 덮어쓰지 않는다. */
+  private recordsReadable = false;
+  /** 방금 이긴 판에서 전보다 별을 더 받았다. */
+  private better = false;
+  private stages = new StageScreen();
   private storage = new GameStorage();
   private saves = new SaveKeeper(this.storage);
   private sound = new SoundManager();
@@ -51,6 +65,8 @@ export class App {
   private combo = new Combo();
   /** 짝이 날아가는 동안 보여 줄 판. 그사이 다시 섞인 판이 미리 보이지 않게 한다. */
   private shownBoard: number[][] | null = null;
+  /** 그때의 얼음. 짝이 부딪힐 때 깨진다. */
+  private shownIce: Point[] | null = null;
   /** 짝의 연출이 끝나지 않아 시계가 기다린다. */
   private matching = false;
   private help = new HelpBook((text, px, bold) => {
@@ -85,6 +101,9 @@ export class App {
     this.init();
   }
 
+  /** 지금 화면에 있는 게임. */
+  private get session(): GameSession { return this.daily?.session ?? this.main; }
+
   private watchPage(): void {
     window.addEventListener('resize', () => {
       this.display.resize();
@@ -113,16 +132,19 @@ export class App {
       // Keep the default renderer with fallback assets
     }
     await this.loadRoster();
-    const result = await this.saves.restore((data) => this.session.restore(data));
+    await this.loadRecords();
+    const result = await this.saves.restore((data) => this.main.restore(data));
     const old = inApp() && result === 'none' ? legacyRecord(location.hash) : null;
     if (old) {
-      this.session.adopt(old);
+      this.main.adopt(old);
       this.saveGame();
     }
     if (result === 'unreadable' || result === 'unavailable') {
       console.error('Failed to load game:', result);
     }
     if (this.session.state === GameStateType.PLAY) this.timer.start();
+    // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
+    if (this.session.state === GameStateType.END) this.recordWin();
     this.input.blocked = false;
     this.render();
   }
@@ -137,13 +159,36 @@ export class App {
     this.faces.ready(pickedOne(this.roster));
   }
 
+  private async loadRecords(): Promise<void> {
+    try {
+      this.records = Records.from(await this.storage.get('records'));
+      this.recordsReadable = true;
+    } catch (e) {
+      console.error('Failed to load records:', e);
+    }
+  }
+
+  /** 이긴 판의 별을 적는다. 여러 번 불러도 같다. */
+  private recordWin(): void {
+    const stars = this.session.model.getStars();
+    this.better = this.daily ? this.records.winDaily(this.daily.day, stars) : this.records.winStage(this.main.model.getStage(), stars);
+    if (!this.better || !this.recordsReadable) return;
+    this.storage.put('records', this.records.toJSON()).catch((e) => {
+      console.error('Failed to save records:', e);
+      this.showNotice('별을 저장하지 못했어요');
+      this.render();
+    });
+  }
+
   /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
   private goBack(): 'done' | 'exit' {
     if (this.addBox.cancel()) return 'done';
     if (this.asking) return 'exit';
     if (this.help.isOpen) this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
     else if (this.characters.isOpen) this.handleCommand({ type: 'CHARACTER', to: 'close' });
+    else if (this.stages.isOpen) this.handleCommand({ type: 'STAGES', to: 'close' });
     else if (this.session.state === GameStateType.PLAY) this.handleCommand({ type: 'PAUSE' });
+    else if (this.daily) this.handleCommand({ type: 'DAILY', to: 'leave' });
     else {
       this.asking = true;
       this.render();
@@ -160,9 +205,14 @@ export class App {
     if (this.help.isOpen) {
       return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
     }
-    const { state, canChallenge } = this.session;
-    return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
+    if (this.stages.isOpen) {
+      return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
+    }
+    const { state } = this.session;
+    return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null) };
   }
+
+  private get highStage(): number { return this.main.model.getGameInfo().getHighStage(); }
 
   private handleCommand(cmd: AppCommand): void {
     if (cmd.type === 'CURSOR_MOVED') {
@@ -175,15 +225,35 @@ export class App {
       this.showNotice(cmd.text);
     } else if (cmd.type === 'CHARACTER') {
       this.changeCharacter(cmd);
+    } else if (cmd.type === 'STAGES') {
+      this.turnStages(cmd.to);
+    } else if (cmd.type === 'DAILY') {
+      this.turnDaily(cmd.to);
     } else if (cmd.type === 'EXIT') {
       if (cmd.to === 'leave') exitApp();
       else this.asking = false;
     } else {
       const sound = COMMAND_SOUNDS[cmd.type];
       if (sound) this.sound.play(sound);
+      if (cmd.type === 'STAGE') this.stages.close();
       this.handleEvents(this.session.dispatch(cmd));
     }
     this.render();
+  }
+
+  private turnStages(to: Extract<AppCommand, { type: 'STAGES' }>['to']): void {
+    this.sound.play(to === 'close' ? 'pause' : 'click');
+    if (to === 'open') this.stages.open(this.highStage);
+    else if (to === 'close') this.stages.close();
+    else this.stages.turn(to === 'next' ? 1 : -1, this.highStage);
+  }
+
+  /** 하던 스테이지는 main 에 그대로 있다. */
+  private turnDaily(to: Extract<AppCommand, { type: 'DAILY' }>['to']): void {
+    this.sound.play(to === 'leave' ? 'pause' : 'click');
+    const day = dayKey(new Date());
+    this.daily = to === 'leave' ? null : { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
+    this.enter(this.session.state);
   }
 
   private turnHelp(to: Extract<AppCommand, { type: 'HELP' }>['to']): void {
@@ -291,9 +361,10 @@ export class App {
     if (state === GameStateType.IDLE) {
       this.fx.clear();
       this.combo.reset();
-      this.shownBoard = null;
+      this.shownBoard = this.shownIce = null;
     }
     if (state === GameStateType.END) {
+      this.recordWin();
       this.sound.play('win');
       this.fx.clear(); // the last pair's words would lie over the result
       this.fx.celebrate(now);
@@ -313,6 +384,7 @@ export class App {
     this.matching = true;
     this.input.blocked = true;
     this.shownBoard = reshuffled?.before ?? null;
+    this.shownIce = m.ice;
     this.fx.fly(performance.now(), m.x, m.y, m.blocks, () => this.land(m, reshuffled));
   }
 
@@ -338,7 +410,11 @@ export class App {
       this.fx.text(now, m.x, m.y + 1.2, `힌트 +${m.hintGain}`, '#b6ff9a', 0.5, 160);
     }
 
-    this.shownBoard = null;
+    this.shownBoard = this.shownIce = null;
+    if (m.melted.length > 0) {
+      this.sound.play('ice', 0.05);
+      this.fx.crack(now, m.melted);
+    }
     if (reshuffled) this.showNewBoard(now, reshuffled.nanhee);
 
     if (m.cleared) {
@@ -373,7 +449,7 @@ export class App {
   private tilesOnBoard(): Tile[] {
     return this.session.model.getBoard().getBoard()
       .flatMap((row, y) => row.map((type, x) => ({ x, y, type })))
-      .filter(t => t.type !== 0);
+      .filter(t => t.type !== 0 && t.type !== WALL);
   }
 
   private shake(amp: number, ms: number, punch = 0): void {
@@ -401,7 +477,14 @@ export class App {
         highScore: game.getHighScore(),
         stage: game.getStage(),
         time: game.getTime(),
-        maxTime: 60,
+        maxTime: game.getMaxTime(),
+        ice: this.shownIce ?? game.getBoard().getIce(),
+        stars: game.getStars(),
+        better: this.better,
+        highStage: this.highStage,
+        records: this.records,
+        stages: this.stages.isOpen ? this.stages : null,
+        daily: this.daily?.day ?? null,
         hintCount: game.getHintCount(),
         hintBlocks: game.getBoard().getHintBlocks().map(({ x, y, type }) => ({ x, y, type })),
         muted: this.sound.muted,
@@ -423,7 +506,7 @@ export class App {
 
   private async saveGame(): Promise<void> {
     try {
-      await this.saves.save(this.session.toJSON());
+      await this.saves.save(this.main.toJSON());
     } catch (e) {
       console.error('Failed to save game:', e);
     }

@@ -1,6 +1,6 @@
 import { AssetGenerator } from './AssetGenerator';
 import { assetUrl } from '../assetUrl';
-import { BoardProfile } from '../game/BoardProfile';
+import { BoardProfile, GAME_RULES, WALL } from '../game/BoardProfile';
 import { GameStateValue } from '../game/GameState';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
@@ -10,8 +10,11 @@ import { FACES, Face } from '../help/pages';
 import { CharacterScreen } from '../character/CharacterScreen';
 import { FaceArt } from '../character/FaceArt';
 import { Mood, Roster, pickedOne } from '../character/roster';
+import { Records } from '../game/Records';
+import { boardNote } from '../game/levels';
+import { StageScreen } from './StageScreen';
 import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
-import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, roundRect, write } from './paint';
+import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
 
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
 const number = (n: number): string => n.toLocaleString('en-US');
@@ -47,7 +50,24 @@ export interface RenderState {
   characters: CharacterScreen | null;
   /** 앱을 닫을지 묻는 중이다. */
   asking: boolean;
+  /** 얼어 있는 빈칸. */
+  ice: { x: number; y: number }[];
+  /** 지금 이기면 받을 별. 이긴 화면에서는 받은 별. */
+  stars: number;
+  /** 이긴 화면: 이 스테이지(오늘의 퍼즐)에서 전보다 별을 더 받았다. */
+  better: boolean;
+  /** 지금까지 간 데. */
+  highStage: number;
+  records: Records;
+  /** 펼친 스테이지 고르기. */
+  stages: StageScreen | null;
+  /** 오늘의 퍼즐을 하는 중이면 그날(2027-01-01). */
+  daily: string | null;
 }
+
+/** 2027-01-01 → 1월 1일 */
+const dayName = (day: string): string => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`;
+const stageName = (rs: RenderState): string => (rs.daily ? '오늘의 퍼즐' : `스테이지 ${rs.stage}`);
 
 export class Renderer {
   private ctx: CanvasRenderingContext2D;
@@ -56,6 +76,7 @@ export class Renderer {
   private faces = new Map<Face, HTMLImageElement>();
   private helpArt: HelpArt = {
     block: (id) => this.assets.getBlockImage(id),
+    cell: (what) => this.assets.getCellImage(what),
     button: (id) => this.assets.getButtonImage(id),
     face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
   };
@@ -102,13 +123,14 @@ export class Renderer {
     ctx.fillStyle = FELT_DEEP;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    const { help, characters, asking } = renderState;
-    const covered = asking || help !== null || characters !== null;
+    const { help, characters, stages, asking } = renderState;
+    const covered = asking || help !== null || characters !== null || stages !== null;
     switch (covered ? 0 : renderState.state) {
       case 0:
         if (asking) this.drawExitScreen(renderState);
         else if (help) help.draw(ctx, this.width, this.height, this.helpArt);
-        else characters?.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
+        else if (characters) characters.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
+        else stages?.draw(ctx, this.width, this.height, renderState.highStage, renderState.stage, renderState.records, renderState.buttons, renderState.pressed);
         break;
       case 1: // IDLE
         this.drawIdleScreen(renderState);
@@ -161,6 +183,8 @@ export class Renderer {
     // The last seconds are written on the cloth, under the tiles, so that they hide nothing
     if (danger) write(ctx, String(renderState.time), startX + bs * boardWidth / 2, startY + bs * boardHeight / 2, bs * 7, 'rgba(255, 93, 93, 0.5)', 'center', 900);
 
+    for (const c of renderState.ice) ctx.drawImage(this.assets.getCellImage('ice'), startX + c.x * bs, startY + c.y * bs, bs, bs);
+
     // Draw blocks
     for (let i = 0; i < boardHeight; i++) {
       for (let j = 0; j < boardWidth; j++) {
@@ -169,7 +193,8 @@ export class Renderer {
           const y = startY + i * bs;
           const s = bs * renderState.fx.scaleAt(renderState.now, j, i);
           const shift = bs * renderState.fx.shiftAt(renderState.now, j, i);
-          ctx.drawImage(this.assets.getBlockImage(board[i][j]), x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
+          const picture = board[i][j] === WALL ? this.assets.getCellImage('wall') : this.assets.getBlockImage(board[i][j]);
+          ctx.drawImage(picture, x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
         }
       }
     }
@@ -250,6 +275,12 @@ export class Renderer {
     if (wide) ctx.fillRect(t.x, t.y + t.h * (1 - left), t.w, t.h * left);
     else ctx.fillRect(t.x, t.y, t.w * left, t.h);
     ctx.restore();
+    // 시간이 여기까지 남아 있으면 별을 하나 더 받는다
+    for (const share of GAME_RULES.starShares) {
+      const on = rs.time >= rs.maxTime * share, s = r * 0.62;
+      if (wide) paintStar(ctx, t.x + t.w / 2, t.y + t.h * (1 - share), s, on);
+      else paintStar(ctx, t.x + t.w * share, t.y + t.h / 2, s, on);
+    }
   }
 
   private drawInfo(rs: RenderState): void {
@@ -260,9 +291,9 @@ export class Renderer {
       const y = info.y + info.h * 0.5;
       const small = Math.max(12, bs * 0.3);
       const face = playFace(this.layout);
-      write(ctx, `스테이지 ${rs.stage}`, face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
+      write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
       write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
-      write(ctx, `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
+      write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
       const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
       ctx.save();
       ctx.font = `800 ${timer.h * 0.78}px sans-serif`;
@@ -284,9 +315,10 @@ export class Renderer {
       write(ctx, value, right, info.y + bs * row + label * 0.75 + px * 0.6, px, color, 'right', 800, info.w);
     };
     line('남은 시간', String(rs.time), 0.5, bs * 1.5, low ? RED : IVORY);
-    line('스테이지', String(rs.stage), 3.8, bs * 0.85, IVORY);
+    if (rs.daily) line('오늘의 퍼즐', dayName(rs.daily), 3.8, bs * 0.85, IVORY);
+    else line('스테이지', String(rs.stage), 3.8, bs * 0.85, IVORY);
     line('점수', number(rs.score), 6.3, bs * 0.85, GOLD);
-    line('최고 점수', number(rs.highScore), 8.8, bs * 0.6, IVORY);
+    if (!rs.daily) line('최고 점수', number(rs.highScore), 8.8, bs * 0.6, IVORY);
   }
 
   private drawPlayScreen(rs: RenderState): void {
@@ -333,7 +365,7 @@ export class Renderer {
       if (b.id === 'character') {
         const me = pickedOne(rs.roster), s = b.h * 0.78;
         this.people.draw(this.ctx, me, 'normal', b.x + b.h * 0.2, cy - s / 2, s);
-        write(this.ctx, `${b.text}: ${me.name}`, b.x + (b.w + b.h) / 2, cy + 1, b.h * 0.34, INK, 'center', 800, b.w - b.h * 1.5);
+        write(this.ctx, b.text ?? '', b.x + (b.w + b.h * 0.85) / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w - b.h * 1.2);
         continue;
       }
       write(this.ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
@@ -380,15 +412,22 @@ export class Renderer {
     this.drawOverlay();
     this.drawLogo(rs);
     this.drawRule(rs);
-    this.drawHead(rs, `스테이지 ${rs.stage}`, IVORY, [['빈칸을 누르면 마주 보는 같은 그림이 사라져요', SOFT]], 0.46);
+    const note: [string, string] = [boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
+    this.drawHead(rs, stageName(rs), IVORY, rs.daily ? [[this.dailyLine(rs, rs.daily), GOLD], note] : [note], 0.46);
     this.drawMenu(rs);
+  }
+
+  /** 오늘의 퍼즐의 날짜와 지금까지의 기록. */
+  private dailyLine(rs: RenderState, day: string): string {
+    const got = rs.records.dailyStars(day), streak = rs.records.streakOn(day);
+    return [dayName(day), got ? `별 ${got}개` : '', streak ? `${streak}일째 성공` : ''].filter(Boolean).join(' · ');
   }
 
   /** 이 게임의 규칙 한 줄: 두 패 사이의 빈칸을 누른다. 이번 판의 그림으로 그린다. */
   private drawRule(rs: RenderState): void {
     const ctx = this.ctx;
     const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
-    const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0) ?? 1);
+    const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0 && t !== WALL) ?? 1);
     const s = Math.min(head.h * 0.4, head.w / 5.5);
     const x = head.x + (head.w - s * 5) / 2, y = head.y;
     const mid = x + s * 2.5, cy = y + s / 2;
@@ -413,7 +452,7 @@ export class Renderer {
 
   private drawPauseScreen(rs: RenderState): void {
     this.drawMe(rs, 'normal');
-    this.drawHead(rs, '잠깐 멈춤', IVORY, [[`스테이지 ${rs.stage}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
+    this.drawHead(rs, '잠깐 멈춤', IVORY, [[`${stageName(rs)}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
     this.drawMenu(rs);
     write(this.ctx, `v${BoardProfile.versionName}`, this.width - 12, this.height - 14, 12, SOFT, 'right', 500);
   }
@@ -422,16 +461,21 @@ export class Renderer {
     this.drawBoard(rs);
     this.drawOverlay();
     this.drawMe(rs, 'happy');
-    this.drawHead(rs, `스테이지 ${rs.stage} 완료!`, GOLD, [[`점수 ${number(rs.score)}`, IVORY]]);
+    const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
+    const s = Math.min(head.h * 0.17, head.w * 0.09);
+    for (const i of [0, 1, 2]) paintStar(this.ctx, head.x + head.w / 2 + (i - 1) * s * 2.5, head.y + s * (i === 1 ? 1.15 : 1.4), s, i < rs.stars);
+    const result = rs.daily ? `${rs.records.streakOn(rs.daily)}일째 성공 · 점수 ${number(rs.score)}` : `점수 ${number(rs.score)}`;
+    const word = rs.better ? '별을 새로 모았어요!' : rs.stars < 3 ? '시간이 더 남으면 별을 더 받아요' : '완벽해요!';
+    this.drawHead(rs, `${stageName(rs)} 완료!`, GOLD, [[result, IVORY], [word, SOFT]], 0.42);
     this.drawMenu(rs);
   }
 
   private drawGameoverScreen(rs: RenderState): void {
-    const best = rs.score > 0 && rs.score >= rs.highScore;
+    const best = !rs.daily && rs.score > 0 && rs.score >= rs.highScore;
     this.drawMe(rs, best ? 'happy' : 'sad');
     this.drawHead(rs, '게임 오버', IVORY, [
-      [`스테이지 ${rs.stage}, 점수 ${number(rs.score)}`, GOLD],
-      [best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
+      [`${stageName(rs)}, 점수 ${number(rs.score)}`, GOLD],
+      [rs.daily ? '오늘 안에는 몇 번이고 다시 할 수 있어요' : best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
     ]);
     this.drawMenu(rs);
   }

@@ -56,7 +56,7 @@ export class GameInfo implements IGameInfo {
   init(): void {
     this.score = 0;
     this.previousScore = 0;
-    this.hint = this.DEFAULT_HINT;
+    this.hint = this.previousHint = this.DEFAULT_HINT; // '한 번 더' 가 앞 게임의 힌트를 되살리지 않게
     this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
   }
 
@@ -89,7 +89,7 @@ export class GameInfo implements IGameInfo {
   }
 
   stageUp(): void {
-    this.stage = (this.stage + 1) % (this.MAX_STAGE + 1);
+    this.stage = Math.min(this.stage + 1, this.MAX_STAGE); // 마지막 스테이지 다음은 다시 마지막 스테이지다
     if ((this.stage % 3) === 2) {
       this.addHint(1);
     } else if (this.stage > 15) {
@@ -157,10 +157,13 @@ export class GameInfo implements IGameInfo {
     return this.MAX_TIME;
   }
 
+  getMaxTime(): number { return this.MAX_TIME; }
+
   addTick(t: number): boolean {
     if (t < 0) return false;
-    if (this.time < GAME_RULES.lowTime) {
-      this.time += GAME_RULES.lowTimeGain;
+    const low = this.MAX_TIME * GAME_RULES.lowShare;
+    if (this.time < low) {
+      this.time += Math.round(low);
       return true;
     }
     this.time += t;
@@ -192,6 +195,7 @@ export class GameInfo implements IGameInfo {
       previousHint: this.previousHint,
       hint: this.hint,
       time: this.time,
+      maxTime: this.MAX_TIME,
     };
   }
 
@@ -203,6 +207,7 @@ export class GameInfo implements IGameInfo {
     this.stage = (data.stage as number) ?? 0;
     this.previousHint = (data.previousHint as number) ?? 0;
     this.hint = (data.hint as number) ?? this.DEFAULT_HINT;
+    this.MAX_TIME = (data.maxTime as number) ?? GAME_RULES.maxTime; // 1.1.0 까지는 늘 60초였다
     this.time = (data.time as number) ?? this.MAX_TIME;
   }
 }

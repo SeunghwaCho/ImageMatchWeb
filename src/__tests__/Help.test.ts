@@ -1,6 +1,7 @@
 import { COMBO_MS } from '../fx/Combo';
 import { BoardProfile, GAME_RULES, TILE_GAIN } from '../game/BoardProfile';
 import { GameSession } from '../game/GameSession';
+import { stageLevel, starsFor } from '../game/levels';
 import { HelpBook, Measure, solve, wrap } from '../help/HelpBook';
 import { HELP_PAGES } from '../help/pages';
 import { PadReader } from '../input/PadReader';
@@ -46,13 +47,14 @@ describe('도움말의 숫자가 게임과 같다', () => {
 
   test('시간: 하나에 1초, 적을 때는 20초, 틀리면 1초', () => {
     expect(gained(5, 30)).toMatchObject({ timeGain: 2 });
-    expect(gained(5, GAME_RULES.lowTime - 1)).toMatchObject({ timeGain: GAME_RULES.lowTimeGain });
-    expect(gained(5, GAME_RULES.lowTime)).toMatchObject({ timeGain: 2 });
+    const low = Math.round(GAME_RULES.maxTime * GAME_RULES.lowShare);
+    expect(gained(5, low - 1)).toMatchObject({ timeGain: low });
+    expect(gained(5, low)).toMatchObject({ timeGain: 2 });
     expect(gained(5, GAME_RULES.maxTime)).toMatchObject({ timeGain: 0 });
     const s = playing(SPARE, 30);
     s.dispatch({ type: 'REMOVE', x: 7, y: 0 });
     expect(s.model.getTime()).toBe(29);
-    for (const v of ['하나에 1초', `${GAME_RULES.lowTime}초 미만`, `맞히면 ${GAME_RULES.lowTimeGain}초`, '1초 줄어', `${GAME_RULES.maxTime}초`]) expect(text('시간과 점수')).toContain(v);
+    for (const v of ['하나에 1초', `${low}초 미만`, `맞히면 ${low}초`, '1초 줄어', `${GAME_RULES.maxTime}초`]) expect(text('시간과 점수')).toContain(v);
   });
 
   test('점수: 하나에 10점과 남은 1초에 5점', () => {
@@ -68,6 +70,17 @@ describe('도움말의 숫자가 게임과 같다', () => {
     expect(gained(BIG_TIMER, 20)).toMatchObject({ timeGain: 40, hintGain: 0 });
     expect(TILE_GAIN).toEqual({ [SMALL_TIMER]: { time: 15, hint: 0 }, [BIG_TIMER]: { time: 30, hint: 0 }, [HINT_TILE]: { time: 0, hint: 1 }, [MASTER_CHO]: { time: 42, hint: 1 } });
     for (const v of ['+15초', '+30초', '+42초', '힌트 +1']) expect(text('고마운 그림들')).toContain(v);
+  });
+
+  test('별: 남은 시간의 몫', () => {
+    const [two, three] = GAME_RULES.starShares;
+    expect([0, two - 0.01, two, three - 0.01, three, 1].map(s => starsFor(s * 100, 100))).toEqual([1, 1, 2, 2, 3, 3]);
+    for (const s of [two, three]) expect(text('스테이지와 별')).toContain(`${Math.round(s * 100)}% 넘게`);
+  });
+
+  test('돌은 2장부터, 얼음은 3장부터, 짧은 시간은 4장부터 나온다', () => {
+    const all = Array.from({ length: 60 }, (_, i) => stageLevel(i + 1));
+    expect([all.findIndex(v => v.walls), all.findIndex(v => v.ice), all.findIndex(v => v.time < GAME_RULES.maxTime)]).toEqual([10, 20, 30]);
   });
 
   test('힌트와 콤보', () => {

@@ -5,6 +5,8 @@ export interface SavedGameData {
   version: string;
 }
 
+export type KeptId = 'characters' | 'records';
+
 export class GameStorage {
   private dbName = 'ImageMatchDB';
   private storeName = 'gameState';
@@ -59,8 +61,8 @@ export class GameStorage {
     });
   }
 
-  /** Anything else worth keeping (the characters), in the same store under an id of its own. */
-  async put(id: 'characters', value: unknown): Promise<void> {
+  /** Anything else worth keeping (the characters, the stars), in the same store under an id of its own. */
+  async put(id: KeptId, value: unknown): Promise<void> {
     if (!this.db) await this.open();
     return new Promise((resolve, reject) => {
       const tx = this.db!.transaction(this.storeName, 'readwrite');
@@ -70,7 +72,7 @@ export class GameStorage {
     });
   }
 
-  async get(id: 'characters'): Promise<unknown> {
+  async get(id: KeptId): Promise<unknown> {
     if (!this.db) await this.open();
     return new Promise((resolve, reject) => {
       const request = this.db!.transaction(this.storeName, 'readonly').objectStore(this.storeName).get(id);

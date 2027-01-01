@@ -1,14 +1,13 @@
-import { BoardProfile } from '../game/BoardProfile';
+import { BoardProfile, OLD_ART } from '../game/BoardProfile';
 import { assetUrl } from '../assetUrl';
-import { Icon, paintCell, paintIcon, paintKey, paintTile } from './paint';
+import { Icon, paintCell, paintIce, paintIcon, paintKey, paintTile, paintWall } from './paint';
 
 const HINT_FRAME = 66;
-/** 처음부터 있던 그림(60px)은 왼쪽과 위 가장자리에 밝은 줄이 한 화소 있다. */
-const OLD_EDGE = 1;
 
 export class AssetGenerator {
   private blockImages: CanvasImageSource[] = [];
   private buttonImages: Map<string, CanvasImageSource> = new Map();
+  private cells = {} as Record<'wall' | 'ice', CanvasImageSource>;
   private blockSize: number;
   private dpr: number;
 
@@ -57,21 +56,12 @@ export class AssetGenerator {
    * After loading, call updateSize() to redraw at the correct size.
    */
   async loadImages(): Promise<void> {
-    const blockPromises: Promise<HTMLImageElement | null>[] = [];
-
-    // Load block images: block0..block65, hint (66), block99 (67/NANHEE)
-    for (let i = 0; i <= 65; i++) {
-      blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
-    }
-    blockPromises.push(this.loadImage('assets/blocks/hint.png'));       // index 66
-    blockPromises.push(this.loadImage('assets/blocks/block99.png'));    // index 67 (NANHEE)
-
-    for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
-      // A folder of their own: assets/blocks/block99.png is the picture of tile 67, not of tile 99
-      blockPromises.push(this.loadImage(`assets/tiles/${i}.png`));
-    }
-
-    this.rawBlockImages = await Promise.all(blockPromises);
+    this.rawBlockImages = await Promise.all(Array.from({ length: BoardProfile.LAST_TILE + 1 }, (_, i) => {
+      if (i === 0) return null; // 빈칸은 그린다
+      if (i === HINT_FRAME) return this.loadImage('assets/blocks/hint.png');
+      if (i === BoardProfile.NANHEE) return this.loadImage('assets/blocks/block99.png');
+      return this.loadImage(OLD_ART.includes(i) ? `assets/blocks/block${i}.png` : `assets/tiles/${i}.webp`);
+    }));
     this.imagesLoaded = true;
 
     // Redraw at current block size using loaded images
@@ -92,6 +82,9 @@ export class AssetGenerator {
     if (index < 0 || index >= this.blockImages.length) return this.blockImages[0];
     return this.blockImages[index];
   }
+
+  /** 타일이 아닌 칸의 그림. */
+  getCellImage(what: 'wall' | 'ice'): CanvasImageSource { return this.cells[what]; }
 
   getButtonImage(name: string): CanvasImageSource | undefined {
     return this.buttonImages.get(name);
@@ -115,13 +108,14 @@ export class AssetGenerator {
       return this.canvas(bs, ctx => {
         if (i === 0) paintCell(ctx, bs);
         else if (i === HINT_FRAME) ctx.drawImage(raw ?? this.createFallbackBlock(i, bs), 0, 0, bs, bs);
-        else if (raw) paintTile(ctx, bs, raw, raw.naturalWidth, raw.naturalHeight, i <= BoardProfile.NANHEE ? OLD_EDGE : 0);
+        else if (raw) paintTile(ctx, bs, raw, raw.naturalWidth, raw.naturalHeight, OLD_ART.includes(i));
         else {
           const made = this.createFallbackBlock(i, bs);
-          paintTile(ctx, bs, made, made.width, made.height, 0);
+          paintTile(ctx, bs, made, made.width, made.height, true);
         }
       });
     });
+    this.cells = { wall: this.canvas(bs, ctx => paintWall(ctx, bs)), ice: this.canvas(bs, ctx => paintIce(ctx, bs)) };
     this.buttonImages.clear();
     for (const icon of ['pause', 'hint'] as Icon[]) {
       this.buttonImages.set(icon, this.canvas(bs, ctx => paintIcon(ctx, icon, bs / 2, paintKey(ctx, 0, 0, bs, bs, false, false), bs * 0.56)));

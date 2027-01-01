@@ -128,7 +128,7 @@ export class InputRouter implements Sink {
       this.act({ type: 'REMOVE', ...cell });
       return;
     }
-    const button = view.buttons.find(b => contains(b.hit ?? b, p));
+    const button = view.buttons.find(b => contains(b, p)) ?? view.buttons.find(b => b.hit && contains(b.hit, p));
     if (button) this.act(button.command);
   }
 }

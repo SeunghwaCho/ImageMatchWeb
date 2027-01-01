@@ -1,6 +1,7 @@
 import { GameSession } from '../game/GameSession';
 import { GameStateType } from '../game/GameState';
 import { Mahjong } from '../game/Mahjong';
+import { stageLevel } from '../game/levels';
 import { SAVE_V1_NANHEE, SAVE_V1_PLAYING } from './fixtures/save-v1';
 
 function playing(tiles: [number, number, number][]): GameSession {
@@ -12,22 +13,12 @@ function playing(tiles: [number, number, number][]): GameSession {
   (board as any).blockCount = tiles.length;
   return s;
 }
-/** 시드가 같으면 같은 수열(mulberry32). */
-function seeded(seed: number): () => number {
-  return () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 describe('GameSession', () => {
   test('짝을 지우면 matched, 마지막 짝이면 finish 가 이긴 것으로 만든다', () => {
     const s = playing([[0, 0, 5], [2, 0, 5]]);
     expect(s.finish()).toEqual([]);
     expect(s.dispatch({ type: 'REMOVE', x: 1, y: 0 })).toEqual([{
-      t: 'matched', x: 1, y: 0, cleared: true, scoreGain: 320, timeGain: 0, hintGain: 0,
+      t: 'matched', x: 1, y: 0, cleared: true, scoreGain: 320, timeGain: 0, hintGain: 0, ice: [], melted: [],
       blocks: expect.arrayContaining([{ x: 0, y: 0, type: 5 }, { x: 2, y: 0, type: 5 }]),
     }]);
     expect(s.finish()).toEqual([{ t: 'state', state: GameStateType.END }]);
@@ -76,15 +67,23 @@ describe('GameSession', () => {
     ]);
   });
 
-  test('도전은 최고 스테이지에서 시작한다', () => {
+  test('지나온 스테이지를 골라 할 수 있다. 아직 못 간 데는 안 된다', () => {
     const s = new GameSession();
-    expect(s.canChallenge).toBe(false);
+    expect(s.dispatch({ type: 'STAGE', stage: 2 })).toEqual([]);
     s.restore(SAVE_V1_PLAYING);
-    expect(s.canChallenge).toBe(true);
-    s.dispatch({ type: 'PAUSE' });
-    s.dispatch({ type: 'CHALLENGE' });
-    expect(s.model.getStage()).toBe(SAVE_V1_PLAYING.gameInfo.highState);
-    expect(s.model.getHighScore()).toBe(SAVE_V1_PLAYING.gameInfo.highScore);
+    const { highState, highScore, previousScore } = SAVE_V1_PLAYING.gameInfo;
+    expect(s.dispatch({ type: 'STAGE', stage: highState + 1 })).toEqual([]);
+    expect(s.state).toBe(GameStateType.PLAY);
+    // 하던 스테이지면 그 스테이지를 시작할 때로 돌아간다
+    expect(s.dispatch({ type: 'STAGE', stage: highState })).toEqual([{ t: 'state', state: GameStateType.IDLE }]);
+    expect([s.model.getStage(), s.model.getScore()]).toEqual([highState, previousScore]);
+    // 다른 스테이지면 점수는 0부터이고, 최고 기록과 지나온 데는 그대로다
+    s.dispatch({ type: 'STAGE', stage: 3 });
+    const now = (): unknown => [s.model.getStage(), s.model.getScore(), s.model.getHighScore(), s.model.getGameInfo().getHighStage()];
+    expect(now()).toEqual([3, 0, highScore, highState]);
+    s.dispatch({ type: 'PLAY' });
+    s.dispatch({ type: 'TRY_AGAIN' });
+    expect(now()).toEqual([3, 0, highScore, highState]);
   });
 
   test('restore 가 실패하면 하던 게임이 그대로다', () => {
@@ -102,13 +101,33 @@ describe('GameSession', () => {
     expect(next.state).toBe(GameStateType.END);
   });
 
-  test('난수가 같으면 판도 같다', () => {
-    const make = (): object => {
-      const g = new Mahjong(undefined, 8, 12, 65, seeded(7));
-      g.newGame();
-      return g.toJSON();
-    };
-    expect(make()).toEqual(make());
+  test('얼음은 옆에서 짝을 지우면 깨지고, 깨진 것을 알린다. 얼음 칸을 누르면 틀린 것이다', () => {
+    const s = playing([[0, 0, 5], [2, 0, 5], [0, 5, 6], [2, 5, 6], [0, 9, 7], [2, 9, 7]]);
+    const board = s.model.getBoard();
+    board.fromJSON({ ...board.toJSON(), ice: [[1, 1], [1, 5], [7, 11]] });
+    expect(s.dispatch({ type: 'REMOVE', x: 1, y: 5 })).toEqual([{ t: 'missed', x: 1, y: 5 }]);
+    const events = s.dispatch({ type: 'REMOVE', x: 1, y: 0 });
+    expect(events.map(e => e.t)).toEqual(['matched']);
+    expect(events[0]).toMatchObject({ melted: [{ x: 1, y: 1 }], ice: [{ x: 1, y: 1 }, { x: 1, y: 5 }, { x: 7, y: 11 }] });
+    expect(board.getIce()).toEqual([{ x: 1, y: 5 }, { x: 7, y: 11 }]);
+  });
+
+  test('얼음 때문에만 막혀도 다시 섞이고 얼음은 녹는다', () => {
+    const s = playing([[0, 0, 5], [2, 0, 5], [0, 5, 6], [2, 5, 6]]);
+    const board = s.model.getBoard();
+    board.fromJSON({ ...board.toJSON(), ice: [[1, 5]] });
+    expect(s.dispatch({ type: 'REMOVE', x: 1, y: 0 }).map(e => e.t)).toEqual(['matched', 'reshuffled']);
+    expect(board.getIce()).toEqual([]);
+    expect(board.isRemovable()).toBe(true);
+  });
+
+  test('돌과 얼음이 있는 판도 저장했다가 그대로 이어진다', () => {
+    const s = new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => stageLevel(50)));
+    s.dispatch({ type: 'PLAY' });
+    const next = new GameSession();
+    next.restore(JSON.parse(JSON.stringify(s.toJSON())));
+    expect(next.toJSON()).toEqual(s.toJSON());
+    expect(next.model.getBoard().getIce().length).toBeGreaterThan(0);
   });
 
   test('난희가 있는 1.0.0 저장을 이어서 끝까지 둘 수 있다', () => {

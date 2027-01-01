@@ -48,8 +48,13 @@ var CanvasDisplay = __require('display/Display').CanvasDisplay;
 var Combo = __require('fx/Combo').Combo;
 var Effects = __require('fx/Effects').Effects;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var WALL = __require('game/BoardProfile').WALL;
 var GameSession = __require('game/GameSession').GameSession;
 var GameStateType = __require('game/GameState').GameStateType;
+var Mahjong = __require('game/Mahjong').Mahjong;
+var Records = __require('game/Records').Records;
+var dailyLevel = __require('game/levels').dailyLevel;
+var dayKey = __require('game/levels').dayKey;
 var HelpBook = __require('help/HelpBook').HelpBook;
 var fontOf = __require('help/HelpBook').fontOf;
 var InputRouter = __require('input/InputRouter').InputRouter;
@@ -63,6 +68,7 @@ var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
 var exitButtons = __require('ui/Layout').exitButtons;
 var Renderer = __require('ui/Renderer').Renderer;
+var StageScreen = __require('ui/StageScreen').StageScreen;
 const NOTICE_MS = 2200;
 const COMBO_SOUNDS = ['combo_1', 'combo_2', 'combo_3', 'combo_4', 'combo_5'];
 /** 맞히거나 틀린 얼굴이 머무는 시간. */
@@ -72,11 +78,20 @@ const WORRY_TIME = 5;
 /** 마지막 짝이 터지는 것을 보여 준 뒤에 이긴 화면으로 간다. */
 const CLEAR_PAUSE_MS = 480;
 const COMMAND_SOUNDS = {
-    PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', CHALLENGE: 'click', WIN_CONTINUE: 'click',
+    PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', STAGE: 'click', WIN_CONTINUE: 'click',
 };
 class App {
     constructor(canvas) {
-        this.session = new GameSession();
+        /** 스테이지를 차례로 깨는 게임. 저장하는 것은 이것뿐이다. */
+        this.main = new GameSession();
+        /** 하고 있는 오늘의 퍼즐. 자정이 지나도 연 날의 퍼즐이다. 한 판이 1분이라 저장하지 않는다. */
+        this.daily = null;
+        this.records = new Records();
+        /** 기록을 읽지 못했으면 덮어쓰지 않는다. */
+        this.recordsReadable = false;
+        /** 방금 이긴 판에서 전보다 별을 더 받았다. */
+        this.better = false;
+        this.stages = new StageScreen();
         this.storage = new GameStorage();
         this.saves = new SaveKeeper(this.storage);
         this.sound = new SoundManager();
@@ -86,6 +101,8 @@ class App {
         this.combo = new Combo();
         /** 짝이 날아가는 동안 보여 줄 판. 그사이 다시 섞인 판이 미리 보이지 않게 한다. */
         this.shownBoard = null;
+        /** 그때의 얼음. 짝이 부딪힐 때 깨진다. */
+        this.shownIce = null;
         /** 짝의 연출이 끝나지 않아 시계가 기다린다. */
         this.matching = false;
         this.help = new HelpBook((text, px, bold) => {
@@ -113,6 +130,8 @@ class App {
         onAppBack(() => this.goBack());
         this.init();
     }
+    /** 지금 화면에 있는 게임. */
+    get session() { return this.daily?.session ?? this.main; }
     watchPage() {
         window.addEventListener('resize', () => {
             this.display.resize();
@@ -142,10 +161,11 @@ class App {
             // Keep the default renderer with fallback assets
         }
         await this.loadRoster();
-        const result = await this.saves.restore((data) => this.session.restore(data));
+        await this.loadRecords();
+        const result = await this.saves.restore((data) => this.main.restore(data));
         const old = inApp() && result === 'none' ? legacyRecord(location.hash) : null;
         if (old) {
-            this.session.adopt(old);
+            this.main.adopt(old);
             this.saveGame();
         }
         if (result === 'unreadable' || result === 'unavailable') {
@@ -153,6 +173,9 @@ class App {
         }
         if (this.session.state === GameStateType.PLAY)
             this.timer.start();
+        // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
+        if (this.session.state === GameStateType.END)
+            this.recordWin();
         this.input.blocked = false;
         this.render();
     }
@@ -166,6 +189,27 @@ class App {
         }
         this.faces.ready(pickedOne(this.roster));
     }
+    async loadRecords() {
+        try {
+            this.records = Records.from(await this.storage.get('records'));
+            this.recordsReadable = true;
+        }
+        catch (e) {
+            console.error('Failed to load records:', e);
+        }
+    }
+    /** 이긴 판의 별을 적는다. 여러 번 불러도 같다. */
+    recordWin() {
+        const stars = this.session.model.getStars();
+        this.better = this.daily ? this.records.winDaily(this.daily.day, stars) : this.records.winStage(this.main.model.getStage(), stars);
+        if (!this.better || !this.recordsReadable)
+            return;
+        this.storage.put('records', this.records.toJSON()).catch((e) => {
+            console.error('Failed to save records:', e);
+            this.showNotice('별을 저장하지 못했어요');
+            this.render();
+        });
+    }
     /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
     goBack() {
         if (this.addBox.cancel())
@@ -176,8 +220,12 @@ class App {
             this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
         else if (this.characters.isOpen)
             this.handleCommand({ type: 'CHARACTER', to: 'close' });
+        else if (this.stages.isOpen)
+            this.handleCommand({ type: 'STAGES', to: 'close' });
         else if (this.session.state === GameStateType.PLAY)
             this.handleCommand({ type: 'PAUSE' });
+        else if (this.daily)
+            this.handleCommand({ type: 'DAILY', to: 'leave' });
         else {
             this.asking = true;
             this.render();
@@ -194,9 +242,13 @@ class App {
         if (this.help.isOpen) {
             return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
         }
-        const { state, canChallenge } = this.session;
-        return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
+        if (this.stages.isOpen) {
+            return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
+        }
+        const { state } = this.session;
+        return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null) };
     }
+    get highStage() { return this.main.model.getGameInfo().getHighStage(); }
     handleCommand(cmd) {
         if (cmd.type === 'CURSOR_MOVED') {
             this.sound.play('cursor');
@@ -213,6 +265,12 @@ class App {
         else if (cmd.type === 'CHARACTER') {
             this.changeCharacter(cmd);
         }
+        else if (cmd.type === 'STAGES') {
+            this.turnStages(cmd.to);
+        }
+        else if (cmd.type === 'DAILY') {
+            this.turnDaily(cmd.to);
+        }
         else if (cmd.type === 'EXIT') {
             if (cmd.to === 'leave')
                 exitApp();
@@ -223,9 +281,27 @@ class App {
             const sound = COMMAND_SOUNDS[cmd.type];
             if (sound)
                 this.sound.play(sound);
+            if (cmd.type === 'STAGE')
+                this.stages.close();
             this.handleEvents(this.session.dispatch(cmd));
         }
         this.render();
+    }
+    turnStages(to) {
+        this.sound.play(to === 'close' ? 'pause' : 'click');
+        if (to === 'open')
+            this.stages.open(this.highStage);
+        else if (to === 'close')
+            this.stages.close();
+        else
+            this.stages.turn(to === 'next' ? 1 : -1, this.highStage);
+    }
+    /** 하던 스테이지는 main 에 그대로 있다. */
+    turnDaily(to) {
+        this.sound.play(to === 'leave' ? 'pause' : 'click');
+        const day = dayKey(new Date());
+        this.daily = to === 'leave' ? null : { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
+        this.enter(this.session.state);
     }
     turnHelp(to) {
         const { width, height } = this.layout;
@@ -340,9 +416,10 @@ class App {
         if (state === GameStateType.IDLE) {
             this.fx.clear();
             this.combo.reset();
-            this.shownBoard = null;
+            this.shownBoard = this.shownIce = null;
         }
         if (state === GameStateType.END) {
+            this.recordWin();
             this.sound.play('win');
             this.fx.clear(); // the last pair's words would lie over the result
             this.fx.celebrate(now);
@@ -361,6 +438,7 @@ class App {
         this.matching = true;
         this.input.blocked = true;
         this.shownBoard = reshuffled?.before ?? null;
+        this.shownIce = m.ice;
         this.fx.fly(performance.now(), m.x, m.y, m.blocks, () => this.land(m, reshuffled));
     }
     land(m, reshuffled) {
@@ -384,7 +462,11 @@ class App {
             this.sound.play('item_hint', 0.12);
             this.fx.text(now, m.x, m.y + 1.2, `힌트 +${m.hintGain}`, '#b6ff9a', 0.5, 160);
         }
-        this.shownBoard = null;
+        this.shownBoard = this.shownIce = null;
+        if (m.melted.length > 0) {
+            this.sound.play('ice', 0.05);
+            this.fx.crack(now, m.melted);
+        }
         if (reshuffled)
             this.showNewBoard(now, reshuffled.nanhee);
         if (m.cleared) {
@@ -419,7 +501,7 @@ class App {
     tilesOnBoard() {
         return this.session.model.getBoard().getBoard()
             .flatMap((row, y) => row.map((type, x) => ({ x, y, type })))
-            .filter(t => t.type !== 0);
+            .filter(t => t.type !== 0 && t.type !== WALL);
     }
     shake(amp, ms, punch = 0) {
         if (!this.reducedMotion.matches)
@@ -447,7 +529,14 @@ class App {
                 highScore: game.getHighScore(),
                 stage: game.getStage(),
                 time: game.getTime(),
-                maxTime: 60,
+                maxTime: game.getMaxTime(),
+                ice: this.shownIce ?? game.getBoard().getIce(),
+                stars: game.getStars(),
+                better: this.better,
+                highStage: this.highStage,
+                records: this.records,
+                stages: this.stages.isOpen ? this.stages : null,
+                daily: this.daily?.day ?? null,
                 hintCount: game.getHintCount(),
                 hintBlocks: game.getBoard().getHintBlocks().map(({ x, y, type }) => ({ x, y, type })),
                 muted: this.sound.muted,
@@ -469,7 +558,7 @@ class App {
     }
     async saveGame() {
         try {
-            await this.saves.save(this.session.toJSON());
+            await this.saves.save(this.main.toJSON());
         }
         catch (e) {
             console.error('Failed to save game:', e);
@@ -582,6 +671,7 @@ const SOUNDS = {
     },
     item_time: { volume: 0.4, fallback: [{ freq: 660, duration: 0.1 }, { freq: 1320, duration: 0.2, delay: 0.1 }] },
     item_hint: { volume: 0.45, fallback: [{ freq: 1568, duration: 0.1 }, { freq: 2350, duration: 0.2, delay: 0.1 }] },
+    ice: { volume: 0.4, fallback: [{ freq: 2400, duration: 0.05, volume: 0.06 }, { freq: 1800, duration: 0.12, volume: 0.05, delay: 0.04 }] },
     reshuffle: { volume: 0.5, fallback: [{ freq: 300, duration: 0.1 }, { freq: 500, duration: 0.1, delay: 0.08 }] },
     nanhee: { volume: 0.6, fallback: [{ freq: 659, duration: 0.2 }, { freq: 1319, duration: 0.4, delay: 0.2 }] },
     tick: { volume: 0.5, fallback: [{ freq: 880, duration: 0.08, type: 'square', volume: 0.06 }] },
@@ -1106,8 +1196,11 @@ const GOLD = '#ffd23c';
 const GOLD_EDGE = '#b98a12';
 const RED = '#ff5d5d';
 const SOFT = '#a9cfc2';
-/** 처음부터 있던 그림들의 바탕색. 패의 앞면도 이 색이라 그림과 이어진다. */
-const FACE = '#404040';
+/** 처음부터 있던 그림들의 바탕색. 그런 패는 앞면도 이 색이라 그림과 이어진다. */
+const OLD_FACE = '#404040';
+const FACE = '#fffdf6';
+/** 처음부터 있던 그림(60px)은 왼쪽과 위 가장자리에 밝은 줄이 한 화소 있다. */
+const OLD_EDGE = 1;
 const FAMILY = '"Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif';
 const font = (px, weight = 700) => `${weight} ${px}px ${FAMILY}`;
 function roundRect(ctx, x, y, w, h, r) {
@@ -1141,20 +1234,74 @@ function paintCell(ctx, s) {
     ctx.fillRect(0, 0, s, s);
     fillRound(ctx, CELL, s * 0.03, s * 0.03, s * 0.94, s * 0.94, s * 0.1);
 }
-/** 패 하나: 상아색 몸통 위의 앞면에 그림을 놓는다. inset 은 그림 가장자리에서 버릴 화소. */
-function paintTile(ctx, s, picture, pw, ph, inset) {
+/** 패 하나: 상아색 몸통 위의 앞면에 그림을 놓는다. old 는 처음부터 있던 어두운 바탕의 그림. */
+function paintTile(ctx, s, picture, pw, ph, old) {
+    const inset = old ? OLD_EDGE : 0;
     const m = s * 0.025, rim = s * 0.035, thick = s * 0.085;
     const w = s - m * 2;
     fillRound(ctx, IVORY_EDGE, m, m, w, w, s * 0.14);
     fillRound(ctx, IVORY, m, m, w, w - thick * 0.55, s * 0.14);
     const fx = m + rim, fy = m + rim, fw = w - rim * 2, fh = w - rim - thick;
     ctx.save();
-    fillRound(ctx, FACE, fx, fy, fw, fh, s * 0.1);
+    fillRound(ctx, old ? OLD_FACE : FACE, fx, fy, fw, fh, s * 0.1);
     ctx.clip();
     const k = Math.min(fw / (pw - inset * 2), fh / (ph - inset * 2));
     const dw = (pw - inset * 2) * k, dh = (ph - inset * 2) * k;
     ctx.drawImage(picture, inset, inset, pw - inset * 2, ph - inset * 2, fx + (fw - dw) / 2, fy + (fh - dh) / 2, dw, dh);
     ctx.restore();
+}
+/** 별 하나. on 이 아니면 빈 자리. */
+function paintStar(ctx, x, y, r, on) {
+    ctx.save();
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+        const a = -Math.PI / 2 + (i * Math.PI) / 5, d = i % 2 ? r * 0.5 : r;
+        ctx.lineTo(x + d * Math.cos(a), y + d * Math.sin(a));
+    }
+    ctx.closePath();
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = r * 0.34;
+    ctx.strokeStyle = on ? GOLD_EDGE : TRACK;
+    ctx.fillStyle = on ? GOLD : TRACK;
+    ctx.stroke();
+    ctx.fill();
+    ctx.restore();
+}
+/** 돌: 칸을 꽉 채운 잿빛 덩어리. 상아색 패와 헷갈리지 않게 그림을 넣지 않는다. */
+function paintWall(ctx, s) {
+    const m = s * 0.03, w = s - m * 2;
+    fillRound(ctx, '#3b4652', m, m, w, w, s * 0.12);
+    fillRound(ctx, '#8b98a5', m, m, w, w * 0.9, s * 0.12);
+    fillRound(ctx, '#6c7985', m + s * 0.05, m + s * 0.05, w - s * 0.1, w * 0.9 - s * 0.1, s * 0.08);
+    ctx.strokeStyle = '#4a5663';
+    ctx.lineWidth = s * 0.035;
+    ctx.lineCap = ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (const [a, b, c, d] of [[0.1, 0.36, 0.9, 0.36], [0.1, 0.64, 0.9, 0.64], [0.36, 0.1, 0.36, 0.36], [0.64, 0.36, 0.64, 0.64], [0.3, 0.64, 0.3, 0.87]]) {
+        ctx.moveTo(a * s, b * s);
+        ctx.lineTo(c * s, d * s);
+    }
+    ctx.stroke();
+}
+/** 얼음: 빈칸 위에 덮는 반투명한 판과 눈 결정. */
+function paintIce(ctx, s) {
+    const m = s * 0.04, w = s - m * 2;
+    const g = ctx.createLinearGradient(0, 0, s, s);
+    g.addColorStop(0, '#e9fbff');
+    g.addColorStop(0.5, '#a9e2f5');
+    g.addColorStop(1, '#6fbfe0');
+    fillRound(ctx, '#4f9fc4', m, m, w, w, s * 0.14);
+    fillRound(ctx, g, m, m, w, w * 0.92, s * 0.14);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineCap = 'round';
+    ctx.lineWidth = s * 0.055;
+    ctx.beginPath();
+    for (let i = 0; i < 3; i++) {
+        const a = Math.PI / 6 + (i * Math.PI) / 3, dx = Math.cos(a) * s * 0.27, dy = Math.sin(a) * s * 0.27;
+        ctx.moveTo(s / 2 - dx, s * 0.48 - dy);
+        ctx.lineTo(s / 2 + dx, s * 0.48 + dy);
+    }
+    ctx.stroke();
 }
 /** 패처럼 생긴 단추의 몸통. 돌려주는 것은 앞면의 가운데 높이. */
 function paintKey(ctx, x, y, w, h, gold, down) {
@@ -1224,7 +1371,9 @@ function paintIcon(ctx, icon, x, y, s) {
   try { exports.GOLD_EDGE = GOLD_EDGE; } catch(e) {}
   try { exports.RED = RED; } catch(e) {}
   try { exports.SOFT = SOFT; } catch(e) {}
+  try { exports.OLD_FACE = OLD_FACE; } catch(e) {}
   try { exports.FACE = FACE; } catch(e) {}
+  try { exports.OLD_EDGE = OLD_EDGE; } catch(e) {}
   try { exports.FAMILY = FAMILY; } catch(e) {}
   try { exports.font = font; } catch(e) {}
   try { exports.roundRect = roundRect; } catch(e) {}
@@ -1232,6 +1381,9 @@ function paintIcon(ctx, icon, x, y, s) {
   try { exports.write = write; } catch(e) {}
   try { exports.paintCell = paintCell; } catch(e) {}
   try { exports.paintTile = paintTile; } catch(e) {}
+  try { exports.paintStar = paintStar; } catch(e) {}
+  try { exports.paintWall = paintWall; } catch(e) {}
+  try { exports.paintIce = paintIce; } catch(e) {}
   try { exports.paintKey = paintKey; } catch(e) {}
   try { exports.paintIcon = paintIcon; } catch(e) {}
 };
@@ -1390,6 +1542,7 @@ const BANNER_MS = 1300;
 const SHAKE_CELL_MS = 260;
 const MAX_PARTICLES = 260;
 const SPARKS = ['#ffffff', '#ffe9a8', '#ffd76a', '#7fe7ff'];
+const ICE = ['#ffffff', '#d6f6ff', '#9fdcf2', '#6fbfe0'];
 const CONFETTI = ['#ff5d73', '#ffd23c', '#4fc3ff', '#63c44a', '#a77af5', '#ffffff'];
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
 /** 끝에서 살짝 넘쳤다 돌아온다. */
@@ -1481,6 +1634,13 @@ class Effects {
         if (!this.calm())
             this.burst(this.now(real), x + 0.5, y + 0.5, count, ['#ffd23c', '#fff6c0', '#ff9ad5'], 3);
     }
+    /** 얼음이 깨진다. */
+    crack(real, cells) {
+        if (this.calm())
+            return;
+        for (const c of cells)
+            this.burst(this.now(real), c.x + 0.5, c.y + 0.5, 9, ICE, 2.6);
+    }
     /** 그 칸의 타일을 그릴 크기(1 = 그대로). */
     scaleAt(real, x, y) {
         const born = this.pops.get(`${x},${y}`);
@@ -1540,6 +1700,7 @@ function flightPose(tile, to, t) {
   try { exports.SHAKE_CELL_MS = SHAKE_CELL_MS; } catch(e) {}
   try { exports.MAX_PARTICLES = MAX_PARTICLES; } catch(e) {}
   try { exports.SPARKS = SPARKS; } catch(e) {}
+  try { exports.ICE = ICE; } catch(e) {}
   try { exports.CONFETTI = CONFETTI; } catch(e) {}
   try { exports.clamp01 = clamp01; } catch(e) {}
   try { exports.easeOutBack = easeOutBack; } catch(e) {}
@@ -1552,7 +1713,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.1.0',
+    versionName: '1.2.0',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -1565,10 +1726,12 @@ const BoardProfile = {
     // Special images
     HINT: 66, // highlight drawn over hinted tiles, never on a board
     NANHEE: 67, // only appears when a stuck board has 10 tiles or fewer left
-    // Tiles drawn with gamemaker (tools/make_tiles.py). Add new ones at the end only.
+    // Tiles added after 1.0.0 (tools/make_tile_art.py). Add new ones at the end only.
     ADDED_FIRST: 68,
     LAST_TILE: 102,
 };
+/** 돌. 타일이 아니다: 지울 수 없고 길을 막는다. 저장된 판에 이 값으로 들어간다. */
+const WALL = 200;
 /** 지우면 하나마다 시간(초)이나 힌트를 주는 타일. */
 const TILE_GAIN = {
     [BoardProfile.MASTER_CHO]: { time: 42, hint: 1 },
@@ -1580,9 +1743,8 @@ const ITEM_TILES = Object.keys(TILE_GAIN).map(Number);
 /** 시간(초), 힌트, 점수의 규칙. 도움말도 여기서 읽는다. */
 const GAME_RULES = {
     maxTime: 60,
-    /** 남은 시간이 이보다 적을 때 시간을 받으면 얼마든 lowTimeGain 이 된다. */
-    lowTime: 20,
-    lowTimeGain: 20,
+    /** 남은 시간이 그 판의 시간에서 이 몫보다 적을 때 맞히면, 얼마를 받든 이 몫만큼 는다(60초 판에서는 20초). */
+    lowShare: 1 / 3,
     firstHints: 3,
     maxHints: 9,
     pointsPerTile: 10,
@@ -1591,7 +1753,15 @@ const GAME_RULES = {
     nanheeAt: 10,
     /** 막힌 판을 다시 섞을 때 남은 시간이 이 이하면 덤으로 넣는 한 쌍이 +15초 타일이다. */
     rescueTime: 5,
+    /** 이긴 판의 별: 남은 시간이 이 몫을 넘을 때마다 하나 더(처음 하나는 이기면 받는다). */
+    starShares: [0.4, 0.7],
+    /** 짝 하나가 아이템 타일일 확률. 타일을 더해도 그대로다. */
+    itemShare: 4 / 65,
 };
+/** 처음부터 있던 그림(assets/blocks)을 그대로 쓰는 타일: 사진, 이름, 태극기. 나머지 그림은 assets/tiles 에 있다. */
+const OLD_ART = [
+    1, 2, 12, 15, 19, 21, 28, 31, 33, 36, 37, 38, 39, 40, 42, 45, 52, 54, 55, 58, 63, 65, BoardProfile.NANHEE,
+];
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 /** 아이템도 특수 그림도 아닌, 그림만 다른 타일 전부. */
 const PLAIN_TILES = [
@@ -1600,9 +1770,11 @@ const PLAIN_TILES = [
 ];
 //# sourceMappingURL=BoardProfile.js.map
   try { exports.BoardProfile = BoardProfile; } catch(e) {}
+  try { exports.WALL = WALL; } catch(e) {}
   try { exports.TILE_GAIN = TILE_GAIN; } catch(e) {}
   try { exports.ITEM_TILES = ITEM_TILES; } catch(e) {}
   try { exports.GAME_RULES = GAME_RULES; } catch(e) {}
+  try { exports.OLD_ART = OLD_ART; } catch(e) {}
   try { exports.range = range; } catch(e) {}
   try { exports.PLAIN_TILES = PLAIN_TILES; } catch(e) {}
 };
@@ -1642,7 +1814,9 @@ __modules['game/GameSession'] = function(exports) {
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
 var Mahjong = __require('game/Mahjong').Mahjong;
+var meltsAt = __require('game/deal').meltsAt;
 const TIME_LOW = 5;
 const MAX_STAGE = 1123;
 class GameSession {
@@ -1653,8 +1827,6 @@ class GameSession {
     /** 읽기 전용으로 쓴다. 바꾸는 일은 dispatch 로만 한다. */
     get model() { return this.game; }
     get state() { return this.game.getState(); }
-    /** 최고 스테이지에서 시작하는 것이 새 게임과 다른가. */
-    get canChallenge() { return this.game.getGameInfo().getHighStage() > 1; }
     dispatch(action) {
         const game = this.game;
         switch (action.type) {
@@ -1668,8 +1840,8 @@ class GameSession {
                 return this.moved(() => game.newGame());
             case 'TRY_AGAIN':
                 return this.moved(() => game.tryAgain());
-            case 'CHALLENGE':
-                return this.moved(() => game.challengeNextStage());
+            case 'STAGE':
+                return this.pickStage(action.stage);
             case 'WIN_CONTINUE':
                 return game.isEndState() ? this.moved(() => game.idle()) : [];
             case 'HINT':
@@ -1717,6 +1889,21 @@ class GameSession {
         info.setHighStage(stage(old.highStage));
         this.game = game;
     }
+    pickStage(stage) {
+        const game = this.game, info = game.getGameInfo();
+        if (stage < 1 || stage > info.getHighStage())
+            return [];
+        return this.moved(() => {
+            const same = stage === info.getStage();
+            if (same)
+                info.revert(); // 그 스테이지를 시작할 때로
+            const score = same ? info.getScore() : 0, hint = Math.max(GAME_RULES.firstHints, info.getHint());
+            game.startAt(stage);
+            info.setScore(score);
+            info.setHint(hint);
+            info.backup();
+        });
+    }
     remove(x, y) {
         const game = this.game;
         const board = game.getBoard();
@@ -1728,12 +1915,16 @@ class GameSession {
         const score = game.getScore();
         const time = game.getTime();
         const hints = game.getHintCount();
+        const frozen = board.getIce();
         game.removeBlock(x, y);
+        const melts = meltsAt({ x, y }, blocks);
         const events = blocks.length === 0
             ? [{ t: 'missed', x, y }]
             : [{
                     t: 'matched', x, y, blocks,
                     cleared: game.isFinishGame(),
+                    ice: frozen,
+                    melted: frozen.filter(p => melts.has(`${p.x},${p.y}`)),
                     scoreGain: game.getScore() - score,
                     timeGain: game.getTime() - time,
                     hintGain: game.getHintCount() - hints,
@@ -1764,8 +1955,11 @@ var Board = __require('game/Board').Board;
 var GameInfo = __require('game/GameInfo').GameInfo;
 var GameStateType = __require('game/GameState').GameStateType;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var stageLevel = __require('game/levels').stageLevel;
+var starsFor = __require('game/levels').starsFor;
 class Mahjong {
-    constructor(gameInfo, width = BoardProfile.boardWidth, height = BoardProfile.boardHeight, blockKind = BoardProfile.blockKind, random = Math.random) {
+    constructor(gameInfo, width = BoardProfile.boardWidth, height = BoardProfile.boardHeight, blockKind = BoardProfile.blockKind, random = Math.random, level = stageLevel) {
+        this.level = level;
         this.currentState = GameStateType.NONE;
         this.previousState = GameStateType.NONE;
         this.tryAgainFlag = false;
@@ -1807,13 +2001,7 @@ class Mahjong {
         this.idle();
         this.gameInfo.setStage(1);
         this.initGame();
-        return true;
-    }
-    challengeNextStage() {
-        this.tryAgainFlag = false;
-        this.idle();
-        this.gameInfo.setStage(this.gameInfo.getHighStage());
-        this.initGame();
+        this.gameInfo.initTime();
         return true;
     }
     /** 그 스테이지의 새 판을 시작 화면에 놓는다. 점수와 힌트는 그대로다. */
@@ -1822,6 +2010,7 @@ class Mahjong {
         this.idle();
         this.gameInfo.setStage(stage);
         this.initGame();
+        this.gameInfo.initTime();
         return true;
     }
     resumeGame() {
@@ -1878,7 +2067,9 @@ class Mahjong {
         return true;
     }
     initGame() {
-        this.board.setStage(this.gameInfo.getStage());
+        const level = this.level(this.gameInfo.getStage());
+        this.gameInfo.setMaxTime(level.time);
+        this.board.setLevel(level);
     }
     // Preview which blocks would be removed (for animation), without modifying state
     previewRemovableBlocks(x, y) {
@@ -1928,6 +2119,9 @@ class Mahjong {
     getGameInfo() { return this.gameInfo; }
     getStage() { return this.gameInfo.getStage(); }
     getTime() { return this.gameInfo.getTime(); }
+    getMaxTime() { return this.gameInfo.getMaxTime(); }
+    /** 지금 이기면 받을 별(1~3). 이긴 뒤에는 받은 별이다: 시계가 멈춰 있다. */
+    getStars() { return starsFor(this.getTime(), this.getMaxTime()); }
     getScore() { return this.gameInfo.getScore(); }
     getHighScore() { return this.gameInfo.getHighScore(); }
     getHintCount() { return this.gameInfo.getHint(); }
@@ -1967,133 +2161,60 @@ var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
 var ITEM_TILES = __require('game/BoardProfile').ITEM_TILES;
 var PLAIN_TILES = __require('game/BoardProfile').PLAIN_TILES;
 var TILE_GAIN = __require('game/BoardProfile').TILE_GAIN;
+var WALL = __require('game/BoardProfile').WALL;
+var deal = __require('game/deal').deal;
+var matchAt = __require('game/deal').matchAt;
+var meltsAt = __require('game/deal').meltsAt;
+var placeWalls = __require('game/deal').placeWalls;
+var stageLevel = __require('game/levels').stageLevel;
+var seeded = __require('game/random').seeded;
+var shuffled = __require('game/random').shuffled;
 class Board {
     constructor(w, h, blockKind, random = Math.random) {
         this.random = random;
         this.blockCount = 0;
         this.state = null;
         this.hintBlocks = [];
+        this.ice = new Set();
         this.EMPTY = 0;
         this.width = w;
         this.height = h;
         this.blockKind = blockKind;
-        this.board = [];
-        this.imageList = [];
-        this.initVars();
-        this.initBoard();
+        this.board = Array.from({ length: h + 1 }, () => new Array(w + 1).fill(0));
+        this.palette = this.pickPalette(blockKind - ITEM_TILES.length);
     }
     setPlayState(state) {
         this.state = state;
     }
-    initVars() {
-        this.board = Array.from({ length: this.height + 1 }, () => new Array(this.width + 1).fill(0));
+    setStage(stage) { this.setLevel(stageLevel(stage)); }
+    /** 설계대로 판을 놓는다. 난수를 그 판의 시드로 바꾸므로, 다시 섞이는 것까지 늘 같다. */
+    setLevel(level) {
+        this.random = seeded(level.seed);
+        this.palette = this.pickPalette(level.kinds);
+        const walls = placeWalls(this.width, this.height, level.walls, this.random);
+        this.lay(this.pickTypes(level.pairs), walls, level.ice);
+    }
+    pickPalette(kinds) { return shuffled(PLAIN_TILES, this.random).slice(0, Math.max(1, kinds)); }
+    /** 짝마다 놓을 그림. 가끔 아이템이 섞인다. */
+    pickTypes(pairs) {
+        const from = shuffled(this.palette, this.random);
+        return Array.from({ length: pairs }, (_, i) => this.random() < GAME_RULES.itemShare
+            ? ITEM_TILES[Math.floor(this.random() * ITEM_TILES.length)]
+            : from[i % from.length]);
+    }
+    lay(types, walls, iceCount) {
+        const made = deal(this.width, this.height, types, walls, iceCount, this.random);
+        this.board = made.board;
+        this.ice = new Set(made.ice.map(p => `${p.x},${p.y}`));
+        this.blockCount = made.solution.length * 2;
         this.hintBlocks = [];
-        this.shuffleImageList();
     }
-    /**
-     * 자리(1..blockKind)마다 쓸 타일을 정한다. 아이템 타일은 늘 모두 들어가고 나머지 자리만 전체 타일에서 뽑는다:
-     * 타일을 아무리 더해도 아이템이 나올 확률은 그대로다. 그 밖의 번호(힌트, 난희)는 자기 자신이다.
-     */
-    shuffleImageList() {
-        const plain = this.shuffled(PLAIN_TILES).slice(0, Math.max(0, this.blockKind - ITEM_TILES.length));
-        const slots = this.shuffled([...ITEM_TILES, ...plain]).slice(0, this.blockKind);
-        this.imageList = Array.from({ length: BoardProfile.NANHEE + 1 }, (_, i) => i);
-        slots.forEach((tile, i) => { this.imageList[i + 1] = tile; });
+    walls() {
+        return this.board.flatMap((row, y) => row.map((type, x) => ({ x, y, type }))).filter(c => c.type === WALL);
     }
-    shuffled(list) {
-        const out = [...list];
-        for (let i = out.length - 1; i > 0; i--) {
-            const j = Math.floor(this.random() * (i + 1));
-            [out[i], out[j]] = [out[j], out[i]];
-        }
-        return out;
-    }
-    initBoard() {
-        for (let i = 0; i <= this.height; i++) {
-            for (let j = 0; j <= this.width; j++) {
-                this.board[i][j] = 0;
-            }
-        }
-        this.blockCount = 0;
-    }
-    setStage(stage) {
-        this.initBoard();
-        this.shuffleImageList();
-        this.hintBlocks = [];
-        const blockStart = 1;
-        let blockTypeRange = Math.floor(this.random() * 15) + 8 + stage;
-        if (blockTypeRange > this.blockKind)
-            blockTypeRange = this.blockKind;
-        let loopCount = 1000;
-        const maxBlockCount = Math.floor(this.width * this.height * 0.35);
-        stage = stage <= maxBlockCount ? stage : maxBlockCount;
-        while (stage > 0 && loopCount > 0) {
-            if (this.insertBlockRange(blockStart, blockTypeRange)) {
-                stage--;
-                this.blockCount += 2;
-            }
-            loopCount--;
-        }
-    }
-    setNanheeStage() {
-        const currentCount = this.blockCount;
-        this.initBoard();
-        this.hintBlocks = [];
-        if (this.insertBlockType(BoardProfile.NANHEE)) {
-            this.blockCount += 2;
-        }
-        const blockStart = 1;
-        const blockTypeRange = this.blockKind;
-        let loopCount = 100;
-        while (this.blockCount < currentCount && --loopCount > 0) {
-            if (this.insertBlockRange(blockStart, blockTypeRange)) {
-                this.blockCount += 2;
-            }
-        }
-    }
-    insertBlockRange(blockStart, blockTypeRange) {
-        let blockType = (Math.floor(this.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
-        if (blockType === this.EMPTY)
-            blockType = this.EMPTY + 1;
-        return this.insertBlockType(blockType);
-    }
-    /** blockType 은 자리 번호다: 이번 판에 그 자리를 맡은 타일이 놓인다. */
-    insertBlockType(blockType) {
-        return this.insertPair(blockType < this.imageList.length ? this.imageList[blockType] : blockType);
-    }
-    insertPair(tile) {
-        const MAX_LOOPCOUNT = 100;
-        // 첫 타일은 왼쪽 위에만 놓는다. 그곳이 다 찼으면 빈칸을 찾는 반복이 끝나지 않는다.
-        const firstW = this.width - 3, firstH = this.height - 3;
-        if (!this.board.slice(0, firstH).some(row => row.slice(0, firstW).includes(this.EMPTY)))
-            return false;
-        let oneX = 0, oneY = 0, twoX = 0, twoY = 0;
-        let loopCount = 0;
-        while (loopCount < MAX_LOOPCOUNT) {
-            do {
-                oneX = Math.floor(this.random() * firstW);
-                oneY = Math.floor(this.random() * firstH);
-            } while (this.board[oneY][oneX] !== this.EMPTY);
-            do {
-                twoX = Math.floor(this.random() * (this.width - oneX)) + oneX;
-                twoY = Math.floor(this.random() * (this.height - oneY)) + oneY;
-            } while (this.board[twoY][twoX] !== this.EMPTY);
-            if (!this.isClosedBlock(oneX, oneY, twoX, twoY))
-                break;
-            loopCount++;
-        }
-        if (loopCount >= MAX_LOOPCOUNT)
-            return false;
-        this.board[oneY][oneX] = tile;
-        this.board[twoY][twoX] = tile;
-        return true;
-    }
-    isClosedBlock(oneX, oneY, twoX, twoY) {
-        return ((twoX - oneX === 1) && (twoY === oneY)) ||
-            ((oneX - twoX === 1) && (twoY === oneY)) ||
-            ((twoX === oneX) && (twoY - oneY === 1)) ||
-            ((twoX === oneX) && (oneY - twoY === 1)) ||
-            ((twoX === oneX) && (twoY === oneY));
+    /** 얼어 있는 빈칸들. */
+    getIce() {
+        return [...this.ice].map(k => k.split(',').map(Number)).map(([x, y]) => ({ x, y }));
     }
     getBoard() { return this.board; }
     getBlockCount() { return this.blockCount; }
@@ -2103,6 +2224,8 @@ class Board {
         const removeBlocks = this.getRemovableBlocks(x, y);
         let count = 0;
         if (removeBlocks.length > 0) {
+            for (const k of meltsAt({ x, y }, removeBlocks))
+                this.ice.delete(k);
             this.blockCount -= removeBlocks.length;
             for (const block of removeBlocks) {
                 if (this.state)
@@ -2166,26 +2289,18 @@ class Board {
     needShuffle() {
         return !this.isClear() && !this.isRemovable();
     }
-    /** 막힌 판을 다시 놓는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
+    /** 막힌 판을 다시 놓는다. 돌은 그대로 있고 얼음은 녹는다. timeLeft 는 막히기 직전에 남아 있던 시간(초). */
     shuffle(timeLeft = Infinity) {
-        const currentCount = this.blockCount;
-        let maxCount = 100;
-        if (currentCount <= GAME_RULES.nanheeAt) {
-            this.setNanheeStage();
-            return true;
+        const pairs = this.blockCount / 2;
+        if (this.blockCount <= GAME_RULES.nanheeAt) {
+            this.lay([BoardProfile.NANHEE, ...this.pickTypes(pairs - 1)], this.walls(), 0);
         }
-        while (!this.isRemovable() && maxCount > 0) {
-            this.setStage(Math.floor(currentCount / 2));
-            this.addExtraPair(timeLeft <= GAME_RULES.rescueTime);
-            maxCount--;
+        else if (!this.isRemovable()) {
+            // 덤으로 한 쌍. 급할 때는 시간 타일이다
+            const extra = timeLeft <= GAME_RULES.rescueTime ? BoardProfile.SMALL_TIMER : this.pickTypes(1)[0];
+            this.lay([extra, ...this.pickTypes(pairs)], this.walls(), 0);
         }
-        return maxCount > 0;
-    }
-    /** 덤으로 한 쌍. 급할 때는 진짜 시간 타일, 아니면 이번 판의 그림 하나다. */
-    addExtraPair(rescue) {
-        if (rescue ? this.insertPair(BoardProfile.SMALL_TIMER) : this.insertBlockType(BoardProfile.SMALL_TIMER)) {
-            this.blockCount += 2;
-        }
+        return true;
     }
     isRemovable() {
         for (let i = 0; i < this.height; i++) {
@@ -2197,76 +2312,15 @@ class Board {
         }
         return false;
     }
+    /** 그 칸을 누르면 사라질 그림들. 얼어 있는 칸은 누를 수 없다. */
     getRemovableBlocks(x, y) {
-        const removableBlocks = [];
-        if (x < 0 || x >= this.width || y < 0 || y >= this.height)
-            return removableBlocks;
-        if (this.board[y][x] !== this.EMPTY)
-            return removableBlocks;
-        const north = new Block();
-        const west = new Block();
-        const south = new Block();
-        const east = new Block();
-        // Search East
-        for (let i = x, far = 0; i < this.width; i++, far++) {
-            if (this.board[y][i] !== this.EMPTY) {
-                east.set(this.board[y][i], i, y, far);
-                break;
-            }
-        }
-        // Search West
-        for (let i = x, far = 0; i >= 0; i--, far++) {
-            if (this.board[y][i] !== this.EMPTY) {
-                west.set(this.board[y][i], i, y, far);
-                break;
-            }
-        }
-        // Search North
-        for (let j = y, far = 0; j >= 0; j--, far++) {
-            if (this.board[j][x] !== this.EMPTY) {
-                north.set(this.board[j][x], x, j, far);
-                break;
-            }
-        }
-        // Search South
-        for (let j = y, far = 0; j < this.height; j++, far++) {
-            if (this.board[j][x] !== this.EMPTY) {
-                south.set(this.board[j][x], x, j, far);
-                break;
-            }
-        }
-        // Match pairs
-        if (north.type !== this.EMPTY) {
-            if (north.type === east.type) {
-                removableBlocks.push(north.clone(), east.clone());
-                east.type = this.EMPTY;
-            }
-            else if (north.type === south.type) {
-                removableBlocks.push(north.clone(), south.clone());
-                south.type = this.EMPTY;
-            }
-            else if (north.type === west.type) {
-                removableBlocks.push(north.clone(), west.clone());
-                west.type = this.EMPTY;
-            }
-        }
-        if (east.type !== this.EMPTY) {
-            if (east.type === south.type) {
-                removableBlocks.push(east.clone(), south.clone());
-                south.type = this.EMPTY;
-            }
-            else if (east.type === west.type) {
-                removableBlocks.push(east.clone(), west.clone());
-                west.type = this.EMPTY;
-            }
-        }
-        if (south.type !== this.EMPTY) {
-            if (south.type === west.type) {
-                removableBlocks.push(south.clone(), west.clone());
-                west.type = this.EMPTY;
-            }
-        }
-        return removableBlocks;
+        if (this.ice.has(`${x},${y}`))
+            return [];
+        return matchAt(this.board, this.width, this.height, x, y).map(t => {
+            const b = new Block();
+            b.set(t.type, t.x, t.y, Math.abs(t.x - x) + Math.abs(t.y - y));
+            return b;
+        });
     }
     // Serialization for save/load
     toJSON() {
@@ -2276,6 +2330,8 @@ class Board {
             board: this.board.map(row => [...row]),
             blockCount: this.blockCount,
             blockKind: this.blockKind,
+            ice: this.getIce().map(({ x, y }) => [x, y]),
+            palette: [...this.palette],
         };
     }
     fromJSON(data) {
@@ -2285,6 +2341,9 @@ class Board {
         this.blockKind = data.blockKind;
         this.board = data.board.map((row) => [...row]);
         this.hintBlocks = [];
+        // 1.1.0 까지의 저장에는 없다
+        this.ice = new Set((data.ice ?? []).map(([x, y]) => `${x},${y}`));
+        this.palette = data.palette ?? this.pickPalette(this.blockKind - ITEM_TILES.length);
     }
 }
 //# sourceMappingURL=Board.js.map
@@ -2332,6 +2391,281 @@ class Block {
   try { exports.Block = Block; } catch(e) {}
 };
 
+// --- game/deal.js ---
+__modules['game/deal'] = function(exports) {
+// 판 놓기. 빈 판에서 거꾸로 짝을 하나씩 더한다: 더한 차례를 뒤집으면 그대로 답이므로, 막히지 않고 끝까지 풀 수 있는 판만 나온다.
+var WALL = __require('game/BoardProfile').WALL;
+var shuffled = __require('game/random').shuffled;
+const DIRS = [[0, -1], [1, 0], [0, 1], [-1, 0]]; // 위, 오른쪽, 아래, 왼쪽
+/** (x, y) 에서 네 쪽으로 처음 만나는 그림. 돌은 길을 막을 뿐 그림이 아니다. */
+function lookFrom(board, w, h, x, y) {
+    return DIRS.map(([dx, dy]) => {
+        let i = x + dx, j = y + dy;
+        while (i >= 0 && j >= 0 && i < w && j < h && board[j][i] === 0) {
+            i += dx;
+            j += dy;
+        }
+        if (i < 0 || j < 0 || i >= w || j >= h || board[j][i] === WALL)
+            return null;
+        return { x: i, y: j, type: board[j][i] };
+    });
+}
+/** 그 빈칸을 누르면 사라질 그림들. 얼음은 보지 않는다. */
+function matchAt(board, w, h, x, y) {
+    if (x < 0 || y < 0 || x >= w || y >= h || board[y][x] !== 0)
+        return [];
+    const [n, e, s, west] = lookFrom(board, w, h, x, y);
+    const out = [], used = new Set();
+    for (const [a, rest] of [[n, [e, s, west]], [e, [s, west]], [s, [west]]]) {
+        if (!a || used.has(a))
+            continue;
+        const b = rest.find(o => o && !used.has(o) && o.type === a.type);
+        if (b) {
+            out.push(a, b);
+            used.add(a).add(b);
+        }
+    }
+    return out;
+}
+/** 짝을 지운 자리 옆의 얼음. 누른 칸과 사라진 그림의 네 이웃이 깨진다. */
+function meltsAt(tap, gone) {
+    return new Set([tap, ...gone].flatMap(p => DIRS.map(([dx, dy]) => `${p.x + dx},${p.y + dy}`)));
+}
+/** 좌우가 맞보게 돌을 놓는다. 한가운데 빈 줄이 남도록 맨 위와 맨 아래 줄은 비운다. */
+function placeWalls(w, h, count, random) {
+    const half = [];
+    for (let y = 1; y < h - 1; y++)
+        for (let x = 0; x < w / 2; x++)
+            half.push({ x, y });
+    const out = [];
+    const alone = (p) => !out.some(o => Math.abs(o.x - p.x) + Math.abs(o.y - p.y) === 1 && o.x !== w - 1 - p.x);
+    for (const p of shuffled(half, random)) {
+        if (out.length + 2 > count)
+            break;
+        if (alone(p))
+            out.push(p, { x: w - 1 - p.x, y: p.y });
+    }
+    return out;
+}
+/** types 의 짝을 모두 놓는다. 놓지 못하면 null. */
+function fill(board, w, h, types, random) {
+    const taps = [];
+    const cells = [];
+    for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+            cells.push({ x, y });
+    for (const type of types)
+        if (!addPair(board, w, h, type, cells, taps, random))
+            return null;
+    return taps.reverse();
+}
+function addPair(board, w, h, type, cells, taps, random) {
+    for (const tap of shuffled(cells, random)) {
+        if (board[tap.y][tap.x] !== 0)
+            continue;
+        // 그 칸에서 네 쪽으로 이어진 빈칸들
+        const runs = DIRS.map(([dx, dy]) => {
+            const run = [];
+            for (let x = tap.x + dx, y = tap.y + dy; x >= 0 && y >= 0 && x < w && y < h && board[y][x] === 0; x += dx, y += dy)
+                run.push({ x, y });
+            return run;
+        }).filter(r => r.length > 0);
+        if (runs.length < 2)
+            continue;
+        const [one, two] = shuffled(runs, random).slice(0, 2).map(r => r[Math.floor(random() * r.length)]);
+        board[one.y][one.x] = board[two.y][two.x] = type;
+        // 옆의 다른 그림과 섞여 다른 짝이 되지 않아야 거꾸로 셈이 맞는다
+        const gone = matchAt(board, w, h, tap.x, tap.y);
+        if (gone.length === 2 && gone.every(g => (g.x === one.x && g.y === one.y) || (g.x === two.x && g.y === two.y))) {
+            taps.push(tap);
+            return true;
+        }
+        board[one.y][one.x] = board[two.y][two.x] = 0;
+    }
+    return false;
+}
+/** 답의 차례대로 눌러 판이 비는가. 얼음까지 본다. */
+function solves(start, w, h, ice, solution) {
+    const board = start.map(r => [...r]);
+    const frozen = new Set(ice.map(p => `${p.x},${p.y}`));
+    for (const tap of solution) {
+        if (frozen.has(`${tap.x},${tap.y}`))
+            return false;
+        const gone = matchAt(board, w, h, tap.x, tap.y);
+        if (gone.length === 0)
+            return false;
+        for (const g of gone)
+            board[g.y][g.x] = 0;
+        for (const k of meltsAt(tap, gone))
+            frozen.delete(k);
+    }
+    return board.every((r, y) => y >= h || r.every((t, x) => x >= w || t === 0 || t === WALL));
+}
+/** 처음에 비어 있는 칸을 얼린다. 답에서 누르는 칸부터 고르고, 얼려도 답이 그대로 통하는 칸만 얼린다. */
+function freeze(board, w, h, solution, count, random) {
+    const empty = [];
+    for (let y = 0; y < h; y++)
+        for (let x = 0; x < w; x++)
+            if (board[y][x] === 0)
+                empty.push({ x, y });
+    const tapped = new Set(solution.map(p => `${p.x},${p.y}`));
+    const mixed = shuffled(empty, random);
+    const order = [...mixed.filter(p => tapped.has(`${p.x},${p.y}`)), ...mixed.filter(p => !tapped.has(`${p.x},${p.y}`))];
+    const ice = [];
+    for (const p of order) {
+        if (ice.length >= count)
+            break;
+        if (solves(board, w, h, [...ice, p], solution))
+            ice.push(p);
+    }
+    return ice;
+}
+/**
+ * 돌을 세우고 types 의 짝을 놓은 판. 자리가 모자라면 다시 해 보고, 그래도 안 되면 짝을 하나씩 줄인다.
+ * 판의 배열은 예전부터 한 줄과 한 칸이 더 크다(저장에도 그렇게 들어간다).
+ */
+function deal(w, h, types, walls, iceCount, random) {
+    for (let most = types.length, tries = 0; most > 0; tries++) {
+        const board = Array.from({ length: h + 1 }, () => new Array(w + 1).fill(0));
+        for (const p of walls)
+            board[p.y][p.x] = WALL;
+        const solution = fill(board, w, h, types.slice(0, most), random);
+        if (solution)
+            return { board, solution, ice: freeze(board, w, h, solution, iceCount, random) };
+        if (tries % 20 === 19)
+            most--;
+    }
+    return { board: Array.from({ length: h + 1 }, () => new Array(w + 1).fill(0)), ice: [], solution: [] };
+}
+//# sourceMappingURL=deal.js.map
+  try { exports.DIRS = DIRS; } catch(e) {}
+  try { exports.lookFrom = lookFrom; } catch(e) {}
+  try { exports.matchAt = matchAt; } catch(e) {}
+  try { exports.meltsAt = meltsAt; } catch(e) {}
+  try { exports.placeWalls = placeWalls; } catch(e) {}
+  try { exports.fill = fill; } catch(e) {}
+  try { exports.addPair = addPair; } catch(e) {}
+  try { exports.solves = solves; } catch(e) {}
+  try { exports.freeze = freeze; } catch(e) {}
+  try { exports.deal = deal; } catch(e) {}
+};
+
+// --- game/random.js ---
+__modules['game/random'] = function(exports) {
+/** 시드가 같으면 언제 어디서나 같은 수열(mulberry32). 모두에게 같은 판을 내는 데 쓴다. */
+function seeded(seed) {
+    let s = seed | 0;
+    return () => {
+        s = (s + 0x6d2b79f5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+function shuffled(list, random) {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.floor(random() * (i + 1));
+        [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+}
+//# sourceMappingURL=random.js.map
+  try { exports.seeded = seeded; } catch(e) {}
+  try { exports.shuffled = shuffled; } catch(e) {}
+};
+
+// --- game/levels.js ---
+__modules['game/levels'] = function(exports) {
+// 스테이지의 설계. 스테이지마다 판은 늘 같다: 다시 하면 더 잘할 수 있고 별을 견줄 수 있다.
+//
+// 열 스테이지가 한 장(章)이고, 장마다 새로운 것이 나온다. 장 안에서는 뒤로 갈수록 짝이 많아지고,
+// 다음 장의 첫 스테이지에서 조금 쉬워진다.
+var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
+var seeded = __require('game/random').seeded;
+/** 판(96칸)에 짝을 이보다 많이 놓지 않는다. 돌 두 개가 짝 하나의 자리를 쓴다. */
+const MOST_PAIRS = 33;
+/** 시간이 짧은 판. */
+const QUICK_TIME = 40;
+/** 한 바퀴(50 스테이지)마다 줄어드는 시간(초)과 그 끝. */
+const FASTER = 5, SHORTEST = 40, SHORTEST_QUICK = 30;
+/** 첫 다섯 장. 값은 그 장의 [첫 스테이지, 끝 스테이지]. */
+const CHAPTERS = [
+    { pairs: [8, 16] },
+    { pairs: [12, 20], walls: [4, 10] },
+    { pairs: [14, 22], ice: [6, 14] },
+    { pairs: [12, 18], quick: true },
+    { pairs: [18, 24], walls: [6, 10], ice: [6, 12] },
+];
+/** 그 뒤로는 이 다섯을 되풀이하며, 한 바퀴마다 짝과 돌과 얼음이 늘고 시간이 준다. */
+const LATER = [
+    { pairs: [20, 27] },
+    { pairs: [18, 25], walls: [8, 14] },
+    { pairs: [20, 26], ice: [10, 18] },
+    { pairs: [15, 21], walls: [4, 8], quick: true },
+    { pairs: [20, 27], walls: [6, 12], ice: [8, 16] },
+];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+function stageLevel(stage) {
+    const n = Math.max(1, Math.floor(stage)) - 1;
+    const chapter = Math.floor(n / 10), step = (n % 10) / 9;
+    const lap = chapter < CHAPTERS.length ? 0 : Math.floor((chapter - CHAPTERS.length) / LATER.length);
+    const shape = chapter < CHAPTERS.length ? CHAPTERS[chapter] : LATER[(chapter - CHAPTERS.length) % LATER.length];
+    const at = (r, more) => (r ? Math.round(r[0] + (r[1] - r[0]) * step) + more : 0);
+    const walls = Math.min(20, at(shape.walls, shape.walls ? lap * 2 : 0));
+    const ice = Math.min(28, at(shape.ice, shape.ice ? lap * 3 : 0));
+    const pairs = Math.min(MOST_PAIRS - Math.ceil(walls / 2), at(shape.pairs, Math.min(6, lap * 2)));
+    const laps = Math.max(0, Math.floor(chapter / 5) - 1);
+    const time = shape.quick ? Math.max(SHORTEST_QUICK, QUICK_TIME - laps * FASTER) : Math.max(SHORTEST, GAME_RULES.maxTime - laps * FASTER);
+    return { pairs, kinds: kindsFor(pairs, chapter), walls, ice, time, seed: 0x1a6e0000 + n };
+}
+/** 처음에는 같은 그림이 많고, 갈수록 모두 다른 그림에 가까워진다. */
+const kindsFor = (pairs, chapter) => clamp(Math.round(pairs * Math.min(1, 0.6 + chapter * 0.04)), 4, 60);
+/** 그날의 퍼즐. day 는 dayKey 의 값. 모두에게 같은 판이고, 월요일이 가장 쉽고 일요일이 가장 어렵다. */
+function dailyLevel(day) {
+    const [y, m, d] = day.split('-').map(Number);
+    const weekday = (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7; // 월요일 0
+    const seed = 0x5da10000 ^ (y * 10000 + m * 100 + d);
+    const pick = Math.floor(seeded(seed ^ 0x77)() * 3); // 돌, 얼음, 둘 다
+    const walls = pick === 1 ? 0 : 4 + weekday, ice = pick === 0 ? 0 : 6 + weekday * 2;
+    const pairs = 16 + Math.round(weekday * 1.5);
+    return { pairs, kinds: kindsFor(pairs, 4), walls, ice, time: GAME_RULES.maxTime, seed };
+}
+/** 그 사람이 있는 곳의 날짜. 2027-01-01 */
+function dayKey(now) {
+    const two = (n) => String(n).padStart(2, '0');
+    return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+/** 시작 화면에 적는 한마디: 그 판에 있는 특별한 것. */
+function boardNote(walls, ice, time) {
+    const quick = time < GAME_RULES.maxTime;
+    if (walls && ice)
+        return `돌과 얼음이 함께 있어요${quick ? ` · ${time}초` : ''}`;
+    if (walls)
+        return `돌은 지울 수 없고 길을 막아요${quick ? ` · ${time}초` : ''}`;
+    if (ice)
+        return `얼음 칸은 옆에서 짝을 지우면 깨져요${quick ? ` · ${time}초` : ''}`;
+    return quick ? `서둘러요! 시간이 ${time}초뿐이에요` : '빈칸을 누르면 마주 보는 같은 그림이 사라져요';
+}
+/** 이긴 판의 별(1~3). 남은 시간이 그 판의 시간에서 차지하는 몫으로 정한다. */
+function starsFor(timeLeft, maxTime) {
+    return 1 + GAME_RULES.starShares.filter(s => timeLeft >= maxTime * s).length;
+}
+//# sourceMappingURL=levels.js.map
+  try { exports.MOST_PAIRS = MOST_PAIRS; } catch(e) {}
+  try { exports.QUICK_TIME = QUICK_TIME; } catch(e) {}
+  try { exports.FASTER = FASTER; } catch(e) {}
+  try { exports.CHAPTERS = CHAPTERS; } catch(e) {}
+  try { exports.LATER = LATER; } catch(e) {}
+  try { exports.clamp = clamp; } catch(e) {}
+  try { exports.stageLevel = stageLevel; } catch(e) {}
+  try { exports.kindsFor = kindsFor; } catch(e) {}
+  try { exports.dailyLevel = dailyLevel; } catch(e) {}
+  try { exports.dayKey = dayKey; } catch(e) {}
+  try { exports.boardNote = boardNote; } catch(e) {}
+  try { exports.starsFor = starsFor; } catch(e) {}
+};
+
 // --- game/GameInfo.js ---
 __modules['game/GameInfo'] = function(exports) {
 var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
@@ -2362,7 +2696,7 @@ class GameInfo {
     init() {
         this.score = 0;
         this.previousScore = 0;
-        this.hint = this.DEFAULT_HINT;
+        this.hint = this.previousHint = this.DEFAULT_HINT; // '한 번 더' 가 앞 게임의 힌트를 되살리지 않게
         this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
     }
     getHighStage() { return this.highState; }
@@ -2392,7 +2726,7 @@ class GameInfo {
         this.stage = newStage;
     }
     stageUp() {
-        this.stage = (this.stage + 1) % (this.MAX_STAGE + 1);
+        this.stage = Math.min(this.stage + 1, this.MAX_STAGE); // 마지막 스테이지 다음은 다시 마지막 스테이지다
         if ((this.stage % 3) === 2) {
             this.addHint(1);
         }
@@ -2449,11 +2783,13 @@ class GameInfo {
         this.MAX_TIME = newMaxTime;
         return this.MAX_TIME;
     }
+    getMaxTime() { return this.MAX_TIME; }
     addTick(t) {
         if (t < 0)
             return false;
-        if (this.time < GAME_RULES.lowTime) {
-            this.time += GAME_RULES.lowTimeGain;
+        const low = this.MAX_TIME * GAME_RULES.lowShare;
+        if (this.time < low) {
+            this.time += Math.round(low);
             return true;
         }
         this.time += t;
@@ -2482,6 +2818,7 @@ class GameInfo {
             previousHint: this.previousHint,
             hint: this.hint,
             time: this.time,
+            maxTime: this.MAX_TIME,
         };
     }
     fromJSON(data) {
@@ -2492,6 +2829,7 @@ class GameInfo {
         this.stage = data.stage ?? 0;
         this.previousHint = data.previousHint ?? 0;
         this.hint = data.hint ?? this.DEFAULT_HINT;
+        this.MAX_TIME = data.maxTime ?? GAME_RULES.maxTime; // 1.1.0 까지는 늘 60초였다
         this.time = data.time ?? this.MAX_TIME;
     }
 }
@@ -2513,6 +2851,73 @@ const GameStateType = {
   try { exports.GameStateType = GameStateType; } catch(e) {}
 };
 
+// --- game/Records.js ---
+__modules['game/Records'] = function(exports) {
+// 오래 남는 기록: 스테이지마다 가장 많이 받은 별과 오늘의 퍼즐. 새 게임을 해도 지워지지 않는다.
+const noDaily = () => ({ last: '', stars: 0, streak: 0, best: 0, days: 0 });
+const isDay = (v) => typeof v === 'string' && /^\d{4}-\d\d-\d\d$/.test(v);
+const count = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+/** 바로 앞날. */
+function dayBefore(day) {
+    const [y, m, d] = day.split('-').map(Number);
+    return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+class Records {
+    constructor() {
+        /** n 번째 글자가 n 스테이지의 별(0~3). 첫 글자는 쓰지 않는다. */
+        this.stars = '0';
+        this.daily = noDaily();
+    }
+    starsOf(stage) { return Number(this.stars[stage] ?? 0); }
+    get total() { return [...this.stars].reduce((sum, c) => sum + Number(c), 0); }
+    /** 별을 적는다. 전보다 많이 받았으면 true. */
+    winStage(stage, stars) {
+        if (stage < 1 || stars <= this.starsOf(stage))
+            return false;
+        const all = this.stars.padEnd(stage + 1, '0');
+        this.stars = all.slice(0, stage) + stars + all.slice(stage + 1);
+        return true;
+    }
+    /** 그날의 퍼즐에서 받은 별. 아직 못 이겼으면 0. */
+    dailyStars(day) { return this.daily.last === day ? this.daily.stars : 0; }
+    /** 이어서 이긴 날의 수. 오늘 아직 안 했어도 어제 이겼으면 끊기지 않았다. */
+    streakOn(day) { return this.daily.last >= dayBefore(day) ? this.daily.streak : 0; }
+    get bestStreak() { return this.daily.best; }
+    /** 그날의 퍼즐을 이겼다. 같은 날 여러 번 이기면 가장 많은 별만 남는다. */
+    winDaily(day, stars) {
+        if (this.daily.last === day) {
+            const better = stars > this.daily.stars;
+            if (better)
+                this.daily = { ...this.daily, stars };
+            return better;
+        }
+        if (day < this.daily.last)
+            return false; // 시계가 거꾸로 갔다(서쪽으로 날아갔다). 이어 온 기록을 지킨다
+        const streak = this.streakOn(day) + 1;
+        this.daily = { last: day, stars, streak, best: Math.max(this.daily.best, streak), days: this.daily.days + 1 };
+        return true;
+    }
+    toJSON() { return { stars: this.stars, daily: { ...this.daily } }; }
+    /** 이상한 값은 없는 것으로 본다. */
+    static from(v) {
+        const r = new Records();
+        const data = (v ?? {});
+        if (typeof data.stars === 'string' && /^0[0-3]{0,1123}$/.test(data.stars))
+            r.stars = data.stars;
+        const d = data.daily;
+        if (d && isDay(d.last))
+            r.daily = { last: d.last, stars: Math.min(3, count(d.stars)), streak: count(d.streak), best: count(d.best), days: count(d.days) };
+        return r;
+    }
+}
+//# sourceMappingURL=Records.js.map
+  try { exports.noDaily = noDaily; } catch(e) {}
+  try { exports.isDay = isDay; } catch(e) {}
+  try { exports.count = count; } catch(e) {}
+  try { exports.dayBefore = dayBefore; } catch(e) {}
+  try { exports.Records = Records; } catch(e) {}
+};
+
 // --- help/HelpBook.js ---
 __modules['help/HelpBook'] = function(exports) {
 // 도움말의 배치와 그리기(mahjong 의 helpview.ts 를 본떴다).
@@ -2520,9 +2925,12 @@ __modules['help/HelpBook'] = function(exports) {
 // 낮고 넓은 화면에서는 책을 펼친 것처럼 두 단으로 놓는다. 스크롤은 없다.
 var Board = __require('game/Board').Board;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var WALL = __require('game/BoardProfile').WALL;
 var roundRect = __require('ui/paint').roundRect;
 var BOARD_TILES = __require('help/pages').BOARD_TILES;
 var HELP_PAGES = __require('help/pages').HELP_PAGES;
+var ICE = __require('help/pages').ICE;
+var STONE = __require('help/pages').STONE;
 const SCALES = [2, 1.8, 1.6, 1.45, 1.3, 1.2, 1.1, 1, 0.94, 0.88, 0.82];
 /** 장면을 더 나눌 수 없을 때만 쓰는 작은 글자. */
 const LAST_RESORT = [0.75, 0.68, 0.6];
@@ -2559,9 +2967,13 @@ function wrap(text, width, px, bold, measure) {
 }
 /** 그 그림에서 누르면 사라지는 타일들. 진짜 규칙으로 센다. */
 function solve(fig) {
-    const b = new Board(fig.rows[0].length, fig.rows.length, BoardProfile.blockKind);
-    const grid = b.getBoard();
-    fig.rows.forEach((r, y) => [...r].forEach((c, x) => { grid[y][x] = BOARD_TILES[c] ?? 0; }));
+    const width = fig.rows[0].length, height = fig.rows.length;
+    const b = new Board(width, height, BoardProfile.blockKind);
+    b.fromJSON({
+        width, height, blockCount: 0, blockKind: BoardProfile.blockKind,
+        board: fig.rows.map(r => [...r].map(c => (c === STONE ? WALL : BOARD_TILES[c] ?? 0))),
+        ice: fig.rows.flatMap((r, y) => [...r].flatMap((c, x) => (c === ICE ? [[x, y]] : []))),
+    });
     return b.getRemovableBlocks(...fig.tap).map(({ x, y }) => ({ x, y }));
 }
 function write(ctx, s, x, y, px, bold, color, align = 'left') {
@@ -2932,6 +3344,8 @@ function drawFig({ ctx, art }, f, x, y, cell) {
     }
     f.rows.forEach((r, j) => [...r].forEach((c, i) => {
         ctx.drawImage(art.block(0), x + i * cell, y + j * cell, cell, cell);
+        if (c === STONE || c === ICE)
+            ctx.drawImage(art.cell(c === STONE ? 'wall' : 'ice'), x + i * cell, y + j * cell, cell, cell);
         if (BOARD_TILES[c])
             ctx.drawImage(art.block(BOARD_TILES[c]), x + i * cell, y + j * cell, cell, cell);
     }));
@@ -3005,12 +3419,17 @@ const FACES = [
 ];
 /** 작은 판에 쓰는 타일: 바나나, 수박, 고양이, 문어. */
 const BOARD_TILES = { b: 70, w: 68, c: 80, o: 90 };
+const STONE = '#';
+const ICE = '*';
 const say = (face, text) => ({ k: 'say', face, text });
 const row = (...figs) => ({ k: 'row', figs });
 const table = (...rows) => ({ k: 'table', rows });
 const board = (mark, label, tap, ...rows) => ({ k: 'board', rows, tap, mark, label });
 const tile = (id, label) => ({ k: 'tile', id, label });
 const { MASTER_CHO, HINT_TILE, SMALL_TIMER, BIG_TIMER, NANHEE } = BoardProfile;
+/** 60초 판에서 시간이 이보다 적으면 맞힐 때 이만큼 는다. */
+const LOW = Math.round(R.maxTime * R.lowShare);
+const [TWO, THREE] = R.starShares.map(s => `${Math.round(s * 100)}%`);
 const gain = (id) => {
     const { time, hint } = TILE_GAIN[id];
     return [time ? `시간 +${time}초` : '', hint ? `힌트 +${hint}` : ''].filter(Boolean).join('\n');
@@ -3032,8 +3451,8 @@ const HELP_PAGES = [
         ] },
     { title: '시간과 점수', blocks: [
             say('jihee_ask', '시간이 자꾸 줄어들어. 어떡해?'),
-            say('bohee_tip', `맞히면 시간이 늘어. 게다가 ${R.lowTime}초도 안 남았을 때 맞히면 ${R.lowTimeGain}초나 더 줘. 끝까지 포기하지 마!`),
-            table(['맞히면', '지운 그림 하나에 1초'], [`${R.lowTime}초 미만일 때`, `맞히면 ${R.lowTimeGain}초`], ['틀리면', '1초 줄어'], ['가장 많아도', `${R.maxTime}초`]),
+            say('bohee_tip', `맞히면 시간이 늘어. 게다가 ${LOW}초도 안 남았을 때 맞히면 ${LOW}초나 더 줘. 끝까지 포기하지 마!`),
+            table(['맞히면', '지운 그림 하나에 1초'], [`${LOW}초 미만일 때`, `맞히면 ${LOW}초`], ['틀리면', '1초 줄어'], ['가장 많아도', `${R.maxTime}초(짧은 판은 그 판의 시간)`]),
             say('jihee_good', '점수는 어떻게 올라?'),
             say('bohee_book', `지운 그림 하나에 ${R.pointsPerTile}점, 그때 남은 시간 1초에 ${R.pointsPerSecond}점이야. 시간이 많을 때 빨리 맞힐수록 점수가 커.`),
         ] },
@@ -3043,6 +3462,27 @@ const HELP_PAGES = [
             row(tile(SMALL_TIMER, gain(SMALL_TIMER)), tile(BIG_TIMER, gain(BIG_TIMER)), tile(HINT_TILE, gain(HINT_TILE)), tile(MASTER_CHO, gain(MASTER_CHO))),
             say('jihee_wow', '사진 한 장이 시간도 힌트도 주네!'),
             say('bohee_think', `시간은 ${R.maxTime}초를 넘지 못해. 그러니까 시간이 줄었을 때 쓰려고 아껴 두는 것도 좋아.`),
+        ] },
+    { title: '스테이지와 별', blocks: [
+            say('jihee_ask', '스테이지가 올라가면 뭐가 달라져?'),
+            say('bohee_book', '그림이 점점 많아져. 그리고 열 스테이지마다 새로운 게 나와. 돌, 얼음, 시간이 짧은 판처럼!'),
+            say('jihee_good', '별은 어떻게 받아?'),
+            table(['별 하나', '판을 모두 비우면'], ['별 둘', `시간이 ${TWO} 넘게 남으면`], ['별 셋', `시간이 ${THREE} 넘게 남으면`]),
+            say('bohee_tip', '시작 화면의 스테이지를 누르면 지나온 판을 다시 할 수 있어. 판은 늘 똑같으니까 별 셋에 도전해 봐!'),
+        ] },
+    { title: '돌과 얼음', blocks: [
+            say('jihee_ask', '회색 덩어리는 뭐야?'),
+            say('bohee_tip', '그건 돌이야. 지울 수 없고 길을 막아. 돌은 남아 있어도 그림만 다 지우면 이겨.'),
+            row(board('no', '돌이 길을\n막고 있어', [1, 1], '.....', 'b.#.b', '.....'), board('ok', '돌을 피해서\n만나면 돼', [2, 0], 'b...b', '..#..', '.....')),
+            say('bohee_book', '얼음 칸은 누를 수 없어. 바로 옆 칸을 누르거나 옆의 그림을 지우면 깨져. 길은 막지 않아!'),
+            row(board('no', '얼음은 누를\n수 없어', [2, 1], '.....', 'b.*.b', '.....'), board('ok', '얼음 너머로도\n만날 수 있어', [1, 1], '.....', 'b.*.b', '.....')),
+        ] },
+    { title: '오늘의 퍼즐', blocks: [
+            say('jihee_ask', '오늘의 퍼즐은 뭐야?'),
+            say('bohee_happy', '날마다 새로 나오는 특별한 판이야. 그날은 누구에게나 똑같은 판이 나와. 친구랑 별을 겨뤄 봐!'),
+            say('bohee_book', '월요일이 가장 쉽고 일요일로 갈수록 어려워져. 몇 번이고 다시 해도 돼.'),
+            say('jihee_wow', '날마다 이기면 며칠째인지도 나오네!'),
+            say('bohee_tip', '하루를 빠뜨리면 다시 1일부터야. 하던 스테이지는 그대로 남아 있으니 걱정 마.'),
         ] },
     { title: '더 지울 게 없으면', blocks: [
             say('jihee_ask', '아무리 봐도 지울 수 있는 데가 없으면?'),
@@ -3062,7 +3502,7 @@ const HELP_PAGES = [
             say('jihee_ask', '하다가 전화가 오면 어떡해?'),
             row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
             say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어.'),
-            table(['한 번 더', '그 스테이지를 처음부터'], ['새 게임', '1 스테이지부터'], ['도전', '가장 높이 간 스테이지부터']),
+            table(['한 번 더', '그 스테이지를 처음부터'], ['새 게임', '1 스테이지부터'], ['스테이지', '지나온 스테이지 고르기']),
             say('bohee_happy', `${COMBO_MS / 1000}초 안에 이어서 맞히면 콤보야! 점수는 그대로지만 소리가 점점 신나져.`),
         ] },
     { title: '키보드와 조이패드', blocks: [
@@ -3082,17 +3522,20 @@ const HELP_PAGES = [
             say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
             say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
             say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
-            say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고는 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
+            say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고, 과일이나 동물 같은 그림 타일은 AI로 그렸어. 효과음은 gamemaker라는 프로그램으로 만들었고.'),
         ] },
 ];
 //# sourceMappingURL=pages.js.map
   try { exports.FACES = FACES; } catch(e) {}
   try { exports.BOARD_TILES = BOARD_TILES; } catch(e) {}
+  try { exports.STONE = STONE; } catch(e) {}
+  try { exports.ICE = ICE; } catch(e) {}
   try { exports.say = say; } catch(e) {}
   try { exports.row = row; } catch(e) {}
   try { exports.table = table; } catch(e) {}
   try { exports.board = board; } catch(e) {}
   try { exports.tile = tile; } catch(e) {}
+  try { exports.LOW = LOW; } catch(e) {}
   try { exports.gain = gain; } catch(e) {}
   try { exports.HELP_PAGES = HELP_PAGES; } catch(e) {}
 };
@@ -3230,7 +3673,7 @@ class InputRouter {
             this.act({ type: 'REMOVE', ...cell });
             return;
         }
-        const button = view.buttons.find(b => contains(b.hit ?? b, p));
+        const button = view.buttons.find(b => contains(b, p)) ?? view.buttons.find(b => b.hit && contains(b.hit, p));
         if (button)
             this.act(button.command);
     }
@@ -3276,16 +3719,17 @@ function cellAt(l, p) {
     return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
 }
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-/** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 개. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
+/** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 줄. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
 function menu(state, l, count) {
     const idle = state === GameStateType.IDLE;
     const side = l.wide ? l.width * 0.46 : 0; // 그림이 차지하는 왼쪽
     const room = l.width - side;
-    const w = Math.min(room * 0.74, 340);
+    const w = Math.min(room * 0.84, 360);
     const h = clamp(l.height * 0.075, 44, 64);
     const step = h * 1.26;
     const buttons = step * count - (step - h);
-    const headH = idle ? clamp(l.height * 0.2, 84, 190) : clamp(l.height * 0.2, 84, 170);
+    // 그림이 옆에 서면 제목이 높이를 더 쓸 수 있다
+    const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24);
     // 그림은 남는 높이만큼만 커진다
     const free = l.height - headH - buttons - 24;
     const pictureH = l.wide ? 0 : clamp(free, 0, idle ? Math.min(l.height * 0.34, (l.width - 32) * 0.72) : Math.min(l.height * 0.2, 190));
@@ -3296,13 +3740,17 @@ function menu(state, l, count) {
     return {
         picture: l.wide ? { x: 16, y: (l.height - tall) / 2, w: side - 24, h: tall } : { x: 16, y: top, w: l.width - 32, h: pictureH },
         head: { x: side + 16, y: top + pictureH + gap, w: room - 32, h: headH },
-        at: i => ({ x, y: top + pictureH + gap + headH + step * i, w, h }),
+        at: (i, j = 0, of = 1) => {
+            const one = (w - (step - h) * (of - 1)) / of;
+            return { x: x + (one + step - h) * j, y: top + pictureH + gap + headH + step * i, w: one, h };
+        },
     };
 }
+const rowsOf = (buttons) => new Set(buttons.map(b => b.y)).size;
 /** 메뉴 화면의 제목 자리. */
-const menuHead = (state, l, buttons) => menu(state, l, buttons.length).head;
+const menuHead = (state, l, buttons) => menu(state, l, rowsOf(buttons)).head;
 /** 메뉴 화면의 그림 자리. */
-const menuPicture = (state, l, buttons) => menu(state, l, buttons.length).picture;
+const menuPicture = (state, l, buttons) => menu(state, l, rowsOf(buttons)).picture;
 /** 앱을 닫을지 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. */
 function exitButtons(l) {
     const { at } = menu(GameStateType.NONE, l, 2);
@@ -3319,25 +3767,27 @@ function playFace(l) {
     const s = Math.min(bs * 1.9, info.w);
     return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
-/** 그 상태의 화면에 있는 단추들. */
-function buttonsFor(state, l, canChallenge) {
+/** 그 상태의 화면에 있는 단추들. daily 는 오늘의 퍼즐을 하는 중인가. */
+function buttonsFor(state, l, daily = false) {
     if (state === GameStateType.PLAY)
         return playButtons(l);
-    const newGame = ['newgame', '새 게임', { type: 'NEW_GAME' }];
-    const rest = [
-        ...(canChallenge ? [['challenge', '도전', { type: 'CHALLENGE' }]] : []),
-        ['help', '도움말', { type: 'HELP', to: 'open' }],
-    ];
-    const list = state === GameStateType.PAUSE ? [['resume', '이어 하기', { type: 'RESUME' }], newGame, ...rest]
-        : state === GameStateType.END ? [['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]]
-            : state === GameStateType.GAMEOVER ? [['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], newGame, ...rest]
-                : [['start', '시작', { type: 'PLAY' }], ['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], rest[rest.length - 1]];
-    const { at } = menu(state, l, list.length);
-    return list.map(([id, text, command], i) => ({
-        id, text, command, primary: i === 0, ...at(i),
-        // Anywhere on the screen continues
+    const start = ['start', '시작', { type: 'PLAY' }], resume = ['resume', '이어 하기', { type: 'RESUME' }];
+    const retry = ['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], again = ['again', '다시 하기', { type: 'TRY_AGAIN' }];
+    const leave = ['leave', '처음 화면', { type: 'DAILY', to: 'leave' }], help = ['help', '도움말', { type: 'HELP', to: 'open' }];
+    const stages = ['stages', '스테이지', { type: 'STAGES', to: 'open' }], fresh = ['newgame', '새 게임', { type: 'NEW_GAME' }];
+    const { PAUSE, END, GAMEOVER } = GameStateType;
+    const rows = daily
+        ? (state === PAUSE ? [[resume], [leave]] : state === END ? [[leave], [again]] : state === GAMEOVER ? [[retry], [leave]] : [[start], [leave]])
+        : state === PAUSE ? [[resume], [stages, fresh], [help]]
+            : state === END ? [[['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]], [again]]
+                : state === GAMEOVER ? [[retry], [stages, fresh], [help]]
+                    : [[start], [['daily', '오늘의 퍼즐', { type: 'DAILY', to: 'open' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], help]];
+    const { at } = menu(state, l, rows.length);
+    return rows.flatMap((row, i) => row.map(([id, text, command], j) => ({
+        id, text, command, primary: i === 0, ...at(i, j, row.length),
+        // 단추 밖의 아무 데나 눌러도 넘어간다
         ...(id === 'win' ? { hit: { x: 0, y: 0, w: l.width, h: l.height } } : {}),
-    }));
+    })));
 }
 function playButtons(l) {
     const bs = l.blockSize;
@@ -3362,6 +3812,7 @@ function playButtons(l) {
   try { exports.cellAt = cellAt; } catch(e) {}
   try { exports.clamp = clamp; } catch(e) {}
   try { exports.menu = menu; } catch(e) {}
+  try { exports.rowsOf = rowsOf; } catch(e) {}
   try { exports.menuHead = menuHead; } catch(e) {}
   try { exports.menuPicture = menuPicture; } catch(e) {}
   try { exports.exitButtons = exitButtons; } catch(e) {}
@@ -3712,7 +4163,7 @@ class GameStorage {
             request.onerror = () => reject(request.error);
         });
     }
-    /** Anything else worth keeping (the characters), in the same store under an id of its own. */
+    /** Anything else worth keeping (the characters, the stars), in the same store under an id of its own. */
     async put(id, value) {
         if (!this.db)
             await this.open();
@@ -3842,18 +4293,20 @@ class SaveKeeper {
 // --- ui/AssetGenerator.js ---
 __modules['ui/AssetGenerator'] = function(exports) {
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var OLD_ART = __require('game/BoardProfile').OLD_ART;
 var assetUrl = __require('assetUrl').assetUrl;
 var paintCell = __require('ui/paint').paintCell;
+var paintIce = __require('ui/paint').paintIce;
 var paintIcon = __require('ui/paint').paintIcon;
 var paintKey = __require('ui/paint').paintKey;
 var paintTile = __require('ui/paint').paintTile;
+var paintWall = __require('ui/paint').paintWall;
 const HINT_FRAME = 66;
-/** 처음부터 있던 그림(60px)은 왼쪽과 위 가장자리에 밝은 줄이 한 화소 있다. */
-const OLD_EDGE = 1;
 class AssetGenerator {
     constructor(blockSize) {
         this.blockImages = [];
         this.buttonImages = new Map();
+        this.cells = {};
         // Raw loaded PNG images (originals, not resized)
         this.rawBlockImages = [];
         this.imagesLoaded = false;
@@ -3866,18 +4319,15 @@ class AssetGenerator {
      * After loading, call updateSize() to redraw at the correct size.
      */
     async loadImages() {
-        const blockPromises = [];
-        // Load block images: block0..block65, hint (66), block99 (67/NANHEE)
-        for (let i = 0; i <= 65; i++) {
-            blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
-        }
-        blockPromises.push(this.loadImage('assets/blocks/hint.png')); // index 66
-        blockPromises.push(this.loadImage('assets/blocks/block99.png')); // index 67 (NANHEE)
-        for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
-            // A folder of their own: assets/blocks/block99.png is the picture of tile 67, not of tile 99
-            blockPromises.push(this.loadImage(`assets/tiles/${i}.png`));
-        }
-        this.rawBlockImages = await Promise.all(blockPromises);
+        this.rawBlockImages = await Promise.all(Array.from({ length: BoardProfile.LAST_TILE + 1 }, (_, i) => {
+            if (i === 0)
+                return null; // 빈칸은 그린다
+            if (i === HINT_FRAME)
+                return this.loadImage('assets/blocks/hint.png');
+            if (i === BoardProfile.NANHEE)
+                return this.loadImage('assets/blocks/block99.png');
+            return this.loadImage(OLD_ART.includes(i) ? `assets/blocks/block${i}.png` : `assets/tiles/${i}.webp`);
+        }));
         this.imagesLoaded = true;
         // Redraw at current block size using loaded images
         this.rebuildFromLoaded();
@@ -3897,6 +4347,8 @@ class AssetGenerator {
             return this.blockImages[0];
         return this.blockImages[index];
     }
+    /** 타일이 아닌 칸의 그림. */
+    getCellImage(what) { return this.cells[what]; }
     getButtonImage(name) {
         return this.buttonImages.get(name);
     }
@@ -3918,13 +4370,14 @@ class AssetGenerator {
                 else if (i === HINT_FRAME)
                     ctx.drawImage(raw ?? this.createFallbackBlock(i, bs), 0, 0, bs, bs);
                 else if (raw)
-                    paintTile(ctx, bs, raw, raw.naturalWidth, raw.naturalHeight, i <= BoardProfile.NANHEE ? OLD_EDGE : 0);
+                    paintTile(ctx, bs, raw, raw.naturalWidth, raw.naturalHeight, OLD_ART.includes(i));
                 else {
                     const made = this.createFallbackBlock(i, bs);
-                    paintTile(ctx, bs, made, made.width, made.height, 0);
+                    paintTile(ctx, bs, made, made.width, made.height, true);
                 }
             });
         });
+        this.cells = { wall: this.canvas(bs, ctx => paintWall(ctx, bs)), ice: this.canvas(bs, ctx => paintIce(ctx, bs)) };
         this.buttonImages.clear();
         for (const icon of ['pause', 'hint']) {
             this.buttonImages.set(icon, this.canvas(bs, ctx => paintIcon(ctx, icon, bs / 2, paintKey(ctx, 0, 0, bs, bs, false, false), bs * 0.56)));
@@ -4060,7 +4513,6 @@ AssetGenerator.SYMBOLS = [
 ];
 //# sourceMappingURL=AssetGenerator.js.map
   try { exports.HINT_FRAME = HINT_FRAME; } catch(e) {}
-  try { exports.OLD_EDGE = OLD_EDGE; } catch(e) {}
   try { exports.AssetGenerator = AssetGenerator; } catch(e) {}
 };
 
@@ -4069,9 +4521,12 @@ __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var assetUrl = __require('assetUrl').assetUrl;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
+var WALL = __require('game/BoardProfile').WALL;
 var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
 var pickedOne = __require('character/roster').pickedOne;
+var boardNote = __require('game/levels').boardNote;
 var computeLayout = __require('ui/Layout').computeLayout;
 var menuHead = __require('ui/Layout').menuHead;
 var menuPicture = __require('ui/Layout').menuPicture;
@@ -4086,16 +4541,21 @@ var SOFT = __require('ui/paint').SOFT;
 var TRACK = __require('ui/paint').TRACK;
 var paintIcon = __require('ui/paint').paintIcon;
 var paintKey = __require('ui/paint').paintKey;
+var paintStar = __require('ui/paint').paintStar;
 var roundRect = __require('ui/paint').roundRect;
 var write = __require('ui/paint').write;
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
 const number = (n) => n.toLocaleString('en-US');
+/** 2027-01-01 → 1월 1일 */
+const dayName = (day) => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`;
+const stageName = (rs) => (rs.daily ? '오늘의 퍼즐' : `스테이지 ${rs.stage}`);
 class Renderer {
     constructor(display, people, loaded, assets) {
         this.people = people;
         this.faces = new Map();
         this.helpArt = {
             block: (id) => this.assets.getBlockImage(id),
+            cell: (what) => this.assets.getCellImage(what),
             button: (id) => this.assets.getButtonImage(id),
             face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
         };
@@ -4133,16 +4593,18 @@ class Renderer {
         // Clear
         ctx.fillStyle = FELT_DEEP;
         ctx.fillRect(0, 0, this.width, this.height);
-        const { help, characters, asking } = renderState;
-        const covered = asking || help !== null || characters !== null;
+        const { help, characters, stages, asking } = renderState;
+        const covered = asking || help !== null || characters !== null || stages !== null;
         switch (covered ? 0 : renderState.state) {
             case 0:
                 if (asking)
                     this.drawExitScreen(renderState);
                 else if (help)
                     help.draw(ctx, this.width, this.height, this.helpArt);
+                else if (characters)
+                    characters.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
                 else
-                    characters?.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
+                    stages?.draw(ctx, this.width, this.height, renderState.highStage, renderState.stage, renderState.records, renderState.buttons, renderState.pressed);
                 break;
             case 1: // IDLE
                 this.drawIdleScreen(renderState);
@@ -4194,6 +4656,8 @@ class Renderer {
         // The last seconds are written on the cloth, under the tiles, so that they hide nothing
         if (danger)
             write(ctx, String(renderState.time), startX + bs * boardWidth / 2, startY + bs * boardHeight / 2, bs * 7, 'rgba(255, 93, 93, 0.5)', 'center', 900);
+        for (const c of renderState.ice)
+            ctx.drawImage(this.assets.getCellImage('ice'), startX + c.x * bs, startY + c.y * bs, bs, bs);
         // Draw blocks
         for (let i = 0; i < boardHeight; i++) {
             for (let j = 0; j < boardWidth; j++) {
@@ -4202,7 +4666,8 @@ class Renderer {
                     const y = startY + i * bs;
                     const s = bs * renderState.fx.scaleAt(renderState.now, j, i);
                     const shift = bs * renderState.fx.shiftAt(renderState.now, j, i);
-                    ctx.drawImage(this.assets.getBlockImage(board[i][j]), x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
+                    const picture = board[i][j] === WALL ? this.assets.getCellImage('wall') : this.assets.getBlockImage(board[i][j]);
+                    ctx.drawImage(picture, x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
                 }
             }
         }
@@ -4276,6 +4741,14 @@ class Renderer {
         else
             ctx.fillRect(t.x, t.y, t.w * left, t.h);
         ctx.restore();
+        // 시간이 여기까지 남아 있으면 별을 하나 더 받는다
+        for (const share of GAME_RULES.starShares) {
+            const on = rs.time >= rs.maxTime * share, s = r * 0.62;
+            if (wide)
+                paintStar(ctx, t.x + t.w / 2, t.y + t.h * (1 - share), s, on);
+            else
+                paintStar(ctx, t.x + t.w * share, t.y + t.h / 2, s, on);
+        }
     }
     drawInfo(rs) {
         const ctx = this.ctx;
@@ -4285,9 +4758,9 @@ class Renderer {
             const y = info.y + info.h * 0.5;
             const small = Math.max(12, bs * 0.3);
             const face = playFace(this.layout);
-            write(ctx, `스테이지 ${rs.stage}`, face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
+            write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
             write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
-            write(ctx, `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
+            write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
             const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
             ctx.save();
             ctx.font = `800 ${timer.h * 0.78}px sans-serif`;
@@ -4309,9 +4782,13 @@ class Renderer {
             write(ctx, value, right, info.y + bs * row + label * 0.75 + px * 0.6, px, color, 'right', 800, info.w);
         };
         line('남은 시간', String(rs.time), 0.5, bs * 1.5, low ? RED : IVORY);
-        line('스테이지', String(rs.stage), 3.8, bs * 0.85, IVORY);
+        if (rs.daily)
+            line('오늘의 퍼즐', dayName(rs.daily), 3.8, bs * 0.85, IVORY);
+        else
+            line('스테이지', String(rs.stage), 3.8, bs * 0.85, IVORY);
         line('점수', number(rs.score), 6.3, bs * 0.85, GOLD);
-        line('최고 점수', number(rs.highScore), 8.8, bs * 0.6, IVORY);
+        if (!rs.daily)
+            line('최고 점수', number(rs.highScore), 8.8, bs * 0.6, IVORY);
     }
     drawPlayScreen(rs) {
         this.drawBoard(rs);
@@ -4358,7 +4835,7 @@ class Renderer {
             if (b.id === 'character') {
                 const me = pickedOne(rs.roster), s = b.h * 0.78;
                 this.people.draw(this.ctx, me, 'normal', b.x + b.h * 0.2, cy - s / 2, s);
-                write(this.ctx, `${b.text}: ${me.name}`, b.x + (b.w + b.h) / 2, cy + 1, b.h * 0.34, INK, 'center', 800, b.w - b.h * 1.5);
+                write(this.ctx, b.text ?? '', b.x + (b.w + b.h * 0.85) / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w - b.h * 1.2);
                 continue;
             }
             write(this.ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
@@ -4401,14 +4878,20 @@ class Renderer {
         this.drawOverlay();
         this.drawLogo(rs);
         this.drawRule(rs);
-        this.drawHead(rs, `스테이지 ${rs.stage}`, IVORY, [['빈칸을 누르면 마주 보는 같은 그림이 사라져요', SOFT]], 0.46);
+        const note = [boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
+        this.drawHead(rs, stageName(rs), IVORY, rs.daily ? [[this.dailyLine(rs, rs.daily), GOLD], note] : [note], 0.46);
         this.drawMenu(rs);
+    }
+    /** 오늘의 퍼즐의 날짜와 지금까지의 기록. */
+    dailyLine(rs, day) {
+        const got = rs.records.dailyStars(day), streak = rs.records.streakOn(day);
+        return [dayName(day), got ? `별 ${got}개` : '', streak ? `${streak}일째 성공` : ''].filter(Boolean).join(' · ');
     }
     /** 이 게임의 규칙 한 줄: 두 패 사이의 빈칸을 누른다. 이번 판의 그림으로 그린다. */
     drawRule(rs) {
         const ctx = this.ctx;
         const head = menuHead(rs.state, this.layout, rs.buttons);
-        const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0) ?? 1);
+        const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0 && t !== WALL) ?? 1);
         const s = Math.min(head.h * 0.4, head.w / 5.5);
         const x = head.x + (head.w - s * 5) / 2, y = head.y;
         const mid = x + s * 2.5, cy = y + s / 2;
@@ -4432,7 +4915,7 @@ class Renderer {
     }
     drawPauseScreen(rs) {
         this.drawMe(rs, 'normal');
-        this.drawHead(rs, '잠깐 멈춤', IVORY, [[`스테이지 ${rs.stage}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
+        this.drawHead(rs, '잠깐 멈춤', IVORY, [[`${stageName(rs)}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
         this.drawMenu(rs);
         write(this.ctx, `v${BoardProfile.versionName}`, this.width - 12, this.height - 14, 12, SOFT, 'right', 500);
     }
@@ -4440,15 +4923,21 @@ class Renderer {
         this.drawBoard(rs);
         this.drawOverlay();
         this.drawMe(rs, 'happy');
-        this.drawHead(rs, `스테이지 ${rs.stage} 완료!`, GOLD, [[`점수 ${number(rs.score)}`, IVORY]]);
+        const head = menuHead(rs.state, this.layout, rs.buttons);
+        const s = Math.min(head.h * 0.17, head.w * 0.09);
+        for (const i of [0, 1, 2])
+            paintStar(this.ctx, head.x + head.w / 2 + (i - 1) * s * 2.5, head.y + s * (i === 1 ? 1.15 : 1.4), s, i < rs.stars);
+        const result = rs.daily ? `${rs.records.streakOn(rs.daily)}일째 성공 · 점수 ${number(rs.score)}` : `점수 ${number(rs.score)}`;
+        const word = rs.better ? '별을 새로 모았어요!' : rs.stars < 3 ? '시간이 더 남으면 별을 더 받아요' : '완벽해요!';
+        this.drawHead(rs, `${stageName(rs)} 완료!`, GOLD, [[result, IVORY], [word, SOFT]], 0.42);
         this.drawMenu(rs);
     }
     drawGameoverScreen(rs) {
-        const best = rs.score > 0 && rs.score >= rs.highScore;
+        const best = !rs.daily && rs.score > 0 && rs.score >= rs.highScore;
         this.drawMe(rs, best ? 'happy' : 'sad');
         this.drawHead(rs, '게임 오버', IVORY, [
-            [`스테이지 ${rs.stage}, 점수 ${number(rs.score)}`, GOLD],
-            [best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
+            [`${stageName(rs)}, 점수 ${number(rs.score)}`, GOLD],
+            [rs.daily ? '오늘 안에는 몇 번이고 다시 할 수 있어요' : best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
         ]);
         this.drawMenu(rs);
     }
@@ -4488,6 +4977,8 @@ class Renderer {
 //# sourceMappingURL=Renderer.js.map
   try { exports.RAINBOW = RAINBOW; } catch(e) {}
   try { exports.number = number; } catch(e) {}
+  try { exports.dayName = dayName; } catch(e) {}
+  try { exports.stageName = stageName; } catch(e) {}
   try { exports.Renderer = Renderer; } catch(e) {}
 };
 
@@ -4600,6 +5091,101 @@ function outlined(ctx, text, x, y, size, color, l) {
   try { exports.TAU = TAU; } catch(e) {}
   try { exports.drawEffects = drawEffects; } catch(e) {}
   try { exports.outlined = outlined; } catch(e) {}
+};
+
+// --- ui/StageScreen.js ---
+__modules['ui/StageScreen'] = function(exports) {
+var FELT = __require('ui/paint').FELT;
+var GOLD = __require('ui/paint').GOLD;
+var INK = __require('ui/paint').INK;
+var IVORY = __require('ui/paint').IVORY;
+var SOFT = __require('ui/paint').SOFT;
+var TRACK = __require('ui/paint').TRACK;
+var paintKey = __require('ui/paint').paintKey;
+var paintStar = __require('ui/paint').paintStar;
+var roundRect = __require('ui/paint').roundRect;
+var write = __require('ui/paint').write;
+const PER_PAGE = 20;
+const GAP = 8;
+class StageScreen {
+    constructor() {
+        this.isOpen = false;
+        /** 0 부터 센 쪽. */
+        this.page = 0;
+    }
+    /** 지금까지 간 데가 보이는 쪽을 편다. */
+    open(high) { this.isOpen = true; this.page = this.pageOf(high); }
+    close() { this.isOpen = false; }
+    turn(by, high) { this.page = Math.max(0, Math.min(this.pageOf(high), this.page + by)); }
+    pageOf(stage) { return Math.floor((Math.max(1, stage) - 1) / PER_PAGE); }
+    buttons(w, h, high) {
+        const list = this.cells(w, h).filter(c => c.stage <= high).map(({ stage, ...at }) => ({
+            id: `stage-${stage}`, text: String(stage), command: { type: 'STAGE', stage }, ...at,
+        }));
+        const f = this.foot(w, h), side = Math.min(f.w * 0.27, 150), mid = Math.min(f.w - side * 2 - GAP * 2, 240);
+        const x = (w - side * 2 - mid - GAP * 2) / 2;
+        if (this.page > 0)
+            list.push({ id: 'stages-prev', text: '이전', command: { type: 'STAGES', to: 'prev' }, x, y: f.y, w: side, h: f.h });
+        list.push({ id: 'stages-close', text: '닫기', command: { type: 'STAGES', to: 'close' }, primary: true, x: x + side + GAP, y: f.y, w: mid, h: f.h });
+        if (this.page < this.pageOf(high))
+            list.push({ id: 'stages-next', text: '다음', command: { type: 'STAGES', to: 'next' }, x: x + side + mid + GAP * 2, y: f.y, w: side, h: f.h });
+        return list;
+    }
+    draw(ctx, w, h, high, now, records, buttons, pressed) {
+        const low = h < 480, mid = w / 2;
+        write(ctx, '스테이지', mid, low ? 20 : this.head(h) * 0.36, low ? 22 : Math.min(30, w * 0.07), IVORY, 'center', 900, w - 24);
+        write(ctx, `모은 별 ${records.total}개 · 최고 ${high} 스테이지`, mid, low ? 42 : this.head(h) * 0.72, low ? 12 : 14, SOFT, 'center', 600, w - 24);
+        for (const { stage, ...r } of this.cells(w, h)) {
+            const open = stage <= high, edge = Math.min(r.w, r.h) * 0.16;
+            roundRect(ctx, r.x, r.y, r.w, r.h, edge);
+            ctx.fillStyle = open ? FELT : TRACK;
+            ctx.fill();
+            if (stage === now && open) {
+                ctx.strokeStyle = GOLD;
+                ctx.lineWidth = 3;
+                ctx.stroke();
+            }
+            const size = Math.min(r.h * 0.42, r.w * 0.36);
+            write(ctx, String(stage), r.x + r.w / 2, r.y + r.h * (open ? 0.36 : 0.5), size, open ? IVORY : 'rgba(169, 207, 194, 0.4)', 'center', 800, r.w * 0.9);
+            if (!open)
+                continue;
+            const got = records.starsOf(stage), s = Math.min(r.h * 0.15, r.w * 0.13);
+            for (let i = 0; i < 3; i++)
+                paintStar(ctx, r.x + r.w / 2 + (i - 1) * s * 2.15, r.y + r.h * 0.77, s, i < got);
+        }
+        for (const b of buttons) {
+            if (!b.id.startsWith('stages-'))
+                continue;
+            const cy = paintKey(ctx, b.x, b.y, b.w, b.h, !!b.primary, pressed !== null && pressed.x === b.x && pressed.y === b.y);
+            write(ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
+        }
+    }
+    head(h) { return h < 480 ? 56 : Math.min(110, Math.max(80, h * 0.12)); }
+    foot(w, h) {
+        const bh = h < 480 ? 44 : Math.min(60, Math.max(48, h * 0.07));
+        return { x: 12, y: h - bh - (h < 480 ? 8 : 18), w: w - 24, h: bh };
+    }
+    /** 이 쪽의 스테이지들의 자리. 넓은 화면은 한 줄에 열 칸이나 일곱 칸, 좁은 화면은 네 칸이나 다섯 칸. */
+    cells(w, h) {
+        const top = this.head(h), room = this.foot(w, h).y - top - GAP * 2, wide = Math.min(w - 24, 1100);
+        let best = { cols: 4, cw: 0, ch: 0, size: 0 };
+        for (const cols of [4, 5, 7, 10]) {
+            const rows = Math.ceil(PER_PAGE / cols);
+            const cw = Math.min(150, (wide - GAP * (cols - 1)) / cols), ch = Math.min(cw * 1.05, (room - GAP * (rows - 1)) / rows);
+            if (Math.min(cw, ch) > best.size)
+                best = { cols, cw, ch, size: Math.min(cw, ch) };
+        }
+        const { cols, cw, ch } = best, rows = Math.ceil(PER_PAGE / cols);
+        const x = (w - (cw + GAP) * cols + GAP) / 2, y = top + GAP / 2 + Math.max(0, (room - (ch + GAP) * rows + GAP) / 2);
+        return Array.from({ length: PER_PAGE }, (_, i) => ({
+            stage: this.page * PER_PAGE + i + 1, x: x + (i % cols) * (cw + GAP), y: y + Math.floor(i / cols) * (ch + GAP), w: cw, h: ch,
+        }));
+    }
+}
+//# sourceMappingURL=StageScreen.js.map
+  try { exports.PER_PAGE = PER_PAGE; } catch(e) {}
+  try { exports.GAP = GAP; } catch(e) {}
+  try { exports.StageScreen = StageScreen; } catch(e) {}
 };
 
 __require('main');

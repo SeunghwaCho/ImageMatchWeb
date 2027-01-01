@@ -3,6 +3,7 @@ import { Board, PlayStateCallback } from './Board';
 import { GameInfo } from './GameInfo';
 import { GameStateType, GameStateValue } from './GameState';
 import { BoardProfile } from './BoardProfile';
+import { Level, stageLevel, starsFor } from './levels';
 
 export type GameObserver = (state: GameStateValue) => void;
 
@@ -22,7 +23,8 @@ export class Mahjong implements PlayStateCallback {
     width: number = BoardProfile.boardWidth,
     height: number = BoardProfile.boardHeight,
     blockKind: number = BoardProfile.blockKind,
-    random: () => number = Math.random
+    random: () => number = Math.random,
+    private level: (stage: number) => Level = stageLevel,
   ) {
     this.gameInfo = gameInfo ?? new GameInfo();
     this.boardWidth = width;
@@ -68,14 +70,7 @@ export class Mahjong implements PlayStateCallback {
     this.idle();
     this.gameInfo.setStage(1);
     this.initGame();
-    return true;
-  }
-
-  challengeNextStage(): boolean {
-    this.tryAgainFlag = false;
-    this.idle();
-    this.gameInfo.setStage(this.gameInfo.getHighStage());
-    this.initGame();
+    this.gameInfo.initTime();
     return true;
   }
 
@@ -85,6 +80,7 @@ export class Mahjong implements PlayStateCallback {
     this.idle();
     this.gameInfo.setStage(stage);
     this.initGame();
+    this.gameInfo.initTime();
     return true;
   }
 
@@ -149,7 +145,9 @@ export class Mahjong implements PlayStateCallback {
   }
 
   private initGame(): void {
-    this.board.setStage(this.gameInfo.getStage());
+    const level = this.level(this.gameInfo.getStage());
+    this.gameInfo.setMaxTime(level.time);
+    this.board.setLevel(level);
   }
 
   // Preview which blocks would be removed (for animation), without modifying state
@@ -206,6 +204,9 @@ export class Mahjong implements PlayStateCallback {
   getGameInfo(): GameInfo { return this.gameInfo; }
   getStage(): number { return this.gameInfo.getStage(); }
   getTime(): number { return this.gameInfo.getTime(); }
+  getMaxTime(): number { return this.gameInfo.getMaxTime(); }
+  /** 지금 이기면 받을 별(1~3). 이긴 뒤에는 받은 별이다: 시계가 멈춰 있다. */
+  getStars(): number { return starsFor(this.getTime(), this.getMaxTime()); }
   getScore(): number { return this.gameInfo.getScore(); }
   getHighScore(): number { return this.gameInfo.getHighScore(); }
   getHintCount(): number { return this.gameInfo.getHint(); }

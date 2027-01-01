@@ -2,12 +2,12 @@
 import { createHash } from 'crypto';
 import { readFileSync, readdirSync } from 'fs';
 import { Board } from '../game/Board';
-import { BoardProfile, ITEM_TILES, PLAIN_TILES } from '../game/BoardProfile';
+import { BoardProfile, GAME_RULES, ITEM_TILES, OLD_ART, PLAIN_TILES, WALL } from '../game/BoardProfile';
 import { Mahjong } from '../game/Mahjong';
 import { SAVE_V1_PLAYING } from './fixtures/save-v1';
 
 const NANHEE = 67;
-const cells = (b: Board): number[] => b.getBoard().flat().filter(t => t !== 0);
+const cells = (b: Board): number[] => b.getBoard().flat().filter(t => t !== 0 && t !== WALL);
 const count = (b: Board, type: number): number => cells(b).filter(t => t === type).length;
 
 /** 판을 비우고 [x, y, 타일] 들을 놓는다. */
@@ -134,35 +134,35 @@ describe('타일 그림', () => {
     expect(readdirSync('assets/blocks')).toHaveLength(names.length);
   });
 
-  test('더한 타일마다 그림이 있다', () => {
+  test('더한 타일과 새로 그린 타일마다 그림이 있다', () => {
     const ids = Array.from({ length: BoardProfile.LAST_TILE - BoardProfile.ADDED_FIRST + 1 }, (_, i) => BoardProfile.ADDED_FIRST + i);
-    expect(readdirSync('assets/tiles').sort()).toEqual(ids.map(i => `${i}.png`).sort());
+    const redrawn = Array.from({ length: 65 }, (_, i) => i + 1).filter(i => !OLD_ART.includes(i));
+    expect(readdirSync('assets/tiles').sort()).toEqual([...redrawn, ...ids].map(i => `${i}.webp`).sort());
   });
 });
 
 describe('타일 목록', () => {
-  const slots = (b: Board): number[] => (b as any).imageList.slice(1, BoardProfile.blockKind + 1);
-
   test('1.0.0 의 타일 65종이 모두 남아 있고 35종이 더해졌다', () => {
     const all = [...ITEM_TILES, ...PLAIN_TILES].sort((a, b) => a - b);
     expect(all.slice(0, 65)).toEqual(Array.from({ length: 65 }, (_, i) => i + 1));
     expect(all.slice(65)).toEqual(Array.from({ length: 35 }, (_, i) => i + 68));
   });
 
-  test('아이템 타일은 늘 한 자리씩 차지한다: 타일을 더해도 나올 확률이 그대로다', () => {
-    for (let i = 0; i < 200; i++) {
-      const s = slots(new Board(8, 12, 65));
-      expect(new Set(s).size).toBe(65);
-      for (const item of ITEM_TILES) expect(s).toContain(item);
-      expect(s).not.toContain(66);
-      expect(s).not.toContain(NANHEE);
+  test('아이템 타일은 정해진 몫만큼 나온다', () => {
+    const board = new Board(8, 12, 65);
+    let items = 0, all = 0;
+    for (let stage = 1; stage <= 600; stage++) {
+      board.setStage(stage);
+      for (const t of cells(board)) { all++; if (ITEM_TILES.includes(t)) items++; }
     }
+    expect(items / all).toBeGreaterThan(GAME_RULES.itemShare * 0.85);
+    expect(items / all).toBeLessThan(GAME_RULES.itemShare * 1.15);
   });
 
   test('모든 타일이 언젠가는 나온다', () => {
     const seen = new Set<number>();
     const board = new Board(8, 12, 65);
-    for (let i = 0; i < 3000; i++) { board.setStage(20); cells(board).forEach(t => seen.add(t)); }
+    for (let stage = 1; stage <= 300; stage++) { board.setStage(stage); cells(board).forEach(t => seen.add(t)); }
     expect([...seen].sort((a, b) => a - b)).toEqual([...ITEM_TILES, ...PLAIN_TILES].sort((a, b) => a - b));
   });
 

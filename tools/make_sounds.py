@@ -21,6 +21,7 @@ SOUNDS = {
     "hint": "snd_daisy_star",
     "item_time": "snd_fx_powerup",
     "item_hint": "snd_fx_gem",
+    "ice": "snd_aether_ice",
     "reshuffle": "snd_hwatu_collect",
     "nanhee": "snd_daisy_golden",
     "tick": "snd_daisy_tick",
@@ -38,9 +39,10 @@ def main():
     sys.path.insert(0, str(args.gamemaker))
     from gamemaker.core import synth
     from gamemaker.core.packs import daisy, hwatu
+    from gamemaker.core.packs.aether import sounds as aether
 
     wanted = set(SOUNDS.values())
-    specs = [s for s in (*synth.GAME_SFX_SPECS, *daisy._sound_specs(), *hwatu._sound_specs()) if s[0] in wanted]
+    specs = [s for s in (*synth.GAME_SFX_SPECS, *daisy._sound_specs(), *hwatu._sound_specs(), *aether._sfx_specs()) if s[0] in wanted]
     made = {sid: data for sid, _label, _stem, data in synth.make_sounds(specs)}
     args.out.mkdir(parents=True, exist_ok=True)
     for name, sid in SOUNDS.items():
