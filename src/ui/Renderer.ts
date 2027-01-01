@@ -1,12 +1,17 @@
 import { AssetGenerator } from './AssetGenerator';
 import { assetUrl } from '../assetUrl';
 import { BoardProfile } from '../game/BoardProfile';
+import { GameStateValue } from '../game/GameState';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
 import { drawEffects } from '../fx/drawEffects';
 import { HelpArt, HelpBook } from '../help/HelpBook';
 import { FACES, Face } from '../help/pages';
-import { Button, Layout, Rect, computeLayout } from './Layout';
+import { Button, Layout, Rect, computeLayout, menuHead } from './Layout';
+import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, roundRect, write } from './paint';
+
+const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
+const number = (n: number): string => n.toLocaleString('en-US');
 
 export interface RenderState {
   board: number[][];
@@ -81,7 +86,7 @@ export class Renderer {
     const ctx = this.ctx;
 
     // Clear
-    ctx.fillStyle = '#0f0f23';
+    ctx.fillStyle = FELT_DEEP;
     ctx.fillRect(0, 0, this.width, this.height);
 
     switch (renderState.help ? 0 : renderState.state) {
@@ -107,7 +112,8 @@ export class Renderer {
     if (renderState.pressed) {
       const { x, y, w, h } = renderState.pressed;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-      ctx.fillRect(x, y, w, h);
+      roundRect(ctx, x, y, w, h, Math.min(w, h) * 0.14);
+      ctx.fill();
     }
     if (renderState.cursor) this.drawCursor(renderState.cursor);
     if (!renderState.help) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
@@ -120,6 +126,12 @@ export class Renderer {
     const { startX, startY } = this.layout;
     const { board, boardWidth, boardHeight } = renderState;
 
+    const edge = bs * 0.1;
+    const danger = renderState.state === 2 && renderState.time > 0 && renderState.time <= 5;
+    roundRect(ctx, startX - edge, startY - edge, bs * boardWidth + edge * 2, bs * boardHeight + edge * 2, bs * 0.2);
+    ctx.fillStyle = danger ? RED : FELT;
+    ctx.fill();
+
     // Draw empty grid background
     for (let i = 0; i < boardHeight; i++) {
       for (let j = 0; j < boardWidth; j++) {
@@ -128,6 +140,9 @@ export class Renderer {
         ctx.drawImage(this.assets.getBlockImage(0), x, y, bs, bs);
       }
     }
+
+    // The last seconds are written on the cloth, under the tiles, so that they hide nothing
+    if (danger) write(ctx, String(renderState.time), startX + bs * boardWidth / 2, startY + bs * boardHeight / 2, bs * 7, 'rgba(255, 93, 93, 0.5)', 'center', 900);
 
     // Draw blocks
     for (let i = 0; i < boardHeight; i++) {
@@ -201,297 +216,206 @@ export class Renderer {
     }
   }
 
-  private drawTimerBar(renderState: RenderState): void {
+  /** 무지개는 막대에 고정되어 있어, 시간이 줄면 끝이 보라에서 빨강으로 내려온다. */
+  private drawTimerBar(rs: RenderState): void {
     const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { startX, startY, endX } = this.layout;
-    const barY = startY - bs;
-    const barW = endX - startX;
-    const barH = bs - 10;
+    const { timer: t, wide } = this.layout;
+    const left = Math.max(0, Math.min(1, rs.time / rs.maxTime));
+    const r = Math.min(t.w, t.h) / 2;
+    ctx.save();
+    roundRect(ctx, t.x, t.y, t.w, t.h, r);
+    ctx.fillStyle = TRACK;
+    ctx.fill();
+    ctx.clip();
+    const rainbow = wide ? ctx.createLinearGradient(0, t.y + t.h, 0, t.y) : ctx.createLinearGradient(t.x, 0, t.x + t.w, 0);
+    RAINBOW.forEach((c, i) => rainbow.addColorStop(i / (RAINBOW.length - 1), c));
+    ctx.fillStyle = rainbow;
+    if (wide) ctx.fillRect(t.x, t.y + t.h * (1 - left), t.w, t.h * left);
+    else ctx.fillRect(t.x, t.y, t.w * left, t.h);
+    ctx.restore();
+  }
 
-    // Background
-    ctx.fillStyle = '#1a1a2e';
-    ctx.fillRect(startX, barY, barW, barH);
-
-    // Timer fill
-    const ratio = Math.max(0, renderState.time / renderState.maxTime);
-    const fillW = barW * ratio;
-
-    // Rainbow gradient across the filled portion
-    if (fillW > 0) {
-      const gradient = ctx.createLinearGradient(startX, barY, startX + fillW, barY);
-      gradient.addColorStop(0.0, '#FF0000');   // red
-      gradient.addColorStop(0.14, '#FF8C00');  // orange
-      gradient.addColorStop(0.28, '#FFD700');  // yellow
-      gradient.addColorStop(0.42, '#2ECC71');  // green
-      gradient.addColorStop(0.57, '#00CED1');  // cyan
-      gradient.addColorStop(0.71, '#1E90FF');  // blue
-      gradient.addColorStop(0.85, '#9B59B6');  // violet
-      gradient.addColorStop(1.0, '#FF0000');   // red
-      ctx.fillStyle = gradient;
-      ctx.fillRect(startX, barY, fillW, barH);
-    }
-
-    // Border
-    ctx.strokeStyle = '#333';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(startX, barY, barW, barH);
-
-    // Time text
-    ctx.fillStyle = '#FFF';
-    ctx.font = `bold ${Math.floor(barH * 0.6)}px monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${renderState.time}`, startX + barW / 2, barY + barH / 2);
-
-    // Countdown warning
-    if (renderState.time > 0 && renderState.time <= 5) {
-      ctx.fillStyle = 'rgba(231, 76, 60, 0.3)';
-      ctx.fillRect(startX, startY, bs * 8, bs * 12);
-
-      ctx.fillStyle = '#E74C3C';
-      ctx.font = `bold ${bs * 3}px sans-serif`;
+  private drawInfo(rs: RenderState): void {
+    const ctx = this.ctx;
+    const { info, timer, wide, blockSize: bs } = this.layout;
+    const low = rs.time <= 5;
+    if (!wide) {
+      const y = info.y + info.h * 0.5;
+      const small = Math.max(12, bs * 0.3);
+      write(ctx, `스테이지 ${rs.stage}`, info.x, y, bs * 0.52, IVORY, 'left', 800, info.w * 0.5);
+      write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
+      write(ctx, `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
+      const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
+      ctx.save();
+      ctx.font = `800 ${timer.h * 0.78}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(
-        String(renderState.time),
-        startX + bs * 4,
-        startY + bs * 5
-      );
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = TRACK;
+      ctx.lineWidth = timer.h * 0.22;
+      ctx.strokeText(String(rs.time), cx, cy);
+      ctx.fillStyle = '#fff';
+      ctx.fillText(String(rs.time), cx, cy);
+      ctx.restore();
+      return;
     }
-  }
-
-  private drawScore(renderState: RenderState): void {
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { endX } = this.layout;
-    const numH = Math.floor(bs * 0.4);
-
-    // Score at top right (above timer bar)
-    ctx.fillStyle = '#AAA';
-    ctx.font = `${numH}px monospace`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'top';
-    ctx.fillText(
-      `SCORE: ${String(renderState.score).padStart(8, '0')}`,
-      endX,
-      2
-    );
-  }
-
-  private drawStageAndButtons(renderState: RenderState): void {
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { startX, endX, endY } = this.layout;
-    const infoY = endY + Math.floor(bs * 0.2);
-    const numH = Math.floor(bs * 0.5);
-
-    // Stage number
-    ctx.fillStyle = '#FFF';
-    ctx.font = `bold ${numH}px monospace`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(
-      `STAGE ${String(renderState.stage).padStart(4, '0')}`,
-      startX,
-      infoY
-    );
-
-    for (const b of renderState.buttons) {
-      if (b.id === 'mute') {
-        this.drawMuteIcon(b.x, b.y, b.w, renderState.muted);
-        continue;
-      }
-      this.drawButton(b);
-      if (b.id === 'hint') {
-        ctx.fillStyle = '#FFF';
-        ctx.font = `bold ${Math.floor(bs * 0.4)}px monospace`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(String(renderState.hintCount), b.x + bs + bs * 0.4, b.y + bs / 2);
-      }
-    }
-
-    // High score at bottom
-    ctx.fillStyle = '#888';
-    ctx.font = `${Math.floor(bs * 0.35)}px monospace`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    ctx.fillText(
-      `HIGH: ${String(renderState.highScore).padStart(8, '0')}`,
-      startX,
-      infoY + bs + 5
-    );
+    const right = info.x + info.w;
+    const label = Math.max(12, bs * 0.34);
+    const line = (name: string, value: string, row: number, px: number, color: string): void => {
+      write(ctx, name, right, info.y + bs * row, label, SOFT, 'right', 600, info.w);
+      write(ctx, value, right, info.y + bs * row + label * 0.75 + px * 0.6, px, color, 'right', 800, info.w);
+    };
+    line('남은 시간', String(rs.time), 0.5, bs * 1.5, low ? RED : IVORY);
+    line('스테이지', String(rs.stage), 3.8, bs * 0.85, IVORY);
+    line('점수', number(rs.score), 6.3, bs * 0.85, GOLD);
+    line('최고 점수', number(rs.highScore), 8.8, bs * 0.6, IVORY);
   }
 
   private drawPlayScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawTimerBar(rs);
-    this.drawScore(rs);
-    this.drawStageAndButtons(rs);
+    this.drawInfo(rs);
+    for (const b of rs.buttons) this.drawPlayButton(b, rs);
+  }
+
+  private drawPlayButton(b: Button, rs: RenderState): void {
+    const ctx = this.ctx;
+    const empty = b.id === 'hint' && rs.hintCount === 0;
+    ctx.save();
+    if (empty) ctx.globalAlpha = 0.5;
+    const cy = paintKey(ctx, b.x, b.y, b.w, b.h, false, this.isPressed(b, rs));
+    const icon = b.id === 'mute' ? (rs.muted ? 'muted' : 'sound') : b.id === 'hint' ? 'hint' : 'pause';
+    const size = b.h * 0.52;
+    if (b.w < b.h * 1.8) {
+      paintIcon(ctx, icon, b.x + b.w / 2, cy, size);
+    } else {
+      const px = b.h * 0.34;
+      const count = b.id === 'hint' ? b.h * 0.62 : 0;
+      const room = size + px * 2.4 + (count ? count + b.h * 0.12 : 0);
+      const x = b.x + (b.w - room) / 2;
+      paintIcon(ctx, icon, x + size / 2, cy, size);
+      write(ctx, b.text ?? '', x + size + px * 0.3, cy + 1, px, INK, 'left', 800);
+      if (count) {
+        const cx = x + room - count / 2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, count / 2, 0, Math.PI * 2);
+        ctx.fillStyle = INK;
+        ctx.fill();
+        write(ctx, String(rs.hintCount), cx, cy + 1, count * 0.58, GOLD, 'center', 800, count * 0.8);
+      }
+    }
+    ctx.restore();
+  }
+
+  private drawMenu(rs: RenderState): void {
+    for (const b of rs.buttons) {
+      const cy = paintKey(this.ctx, b.x, b.y, b.w, b.h, !!b.primary, this.isPressed(b, rs));
+      write(this.ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
+    }
+  }
+
+  private isPressed(b: Button, rs: RenderState): boolean {
+    return rs.pressed !== null && rs.pressed.x === b.x && rs.pressed.y === b.y;
+  }
+
+  /** 제목과 그 아래의 줄들. from 은 제목 자리에서 글이 시작되는 높이(0~1). */
+  private drawHead(rs: RenderState, title: string, color: string, lines: [string, string][], from = 0.1): void {
+    const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
+    const unit = Math.min(head.h * (0.94 - from) / (1.5 + lines.length * 0.85), this.width * 0.11);
+    const mid = this.width / 2;
+    write(this.ctx, title, mid, head.y + head.h * from + unit * 0.6, unit * 1.05, color, 'center', 900, head.w);
+    lines.forEach(([text, c], i) => write(this.ctx, text, mid, head.y + head.h * from + unit * (1.7 + i * 0.8), Math.max(13, unit * 0.46), c, 'center', 600, head.w));
   }
 
   private drawIdleScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawOverlay();
+    this.drawRule(rs);
+    this.drawHead(rs, `스테이지 ${rs.stage}`, IVORY, [['빈칸을 누르면 마주 보는 같은 그림이 사라져요', SOFT]], 0.46);
+    this.drawMenu(rs);
+  }
 
+  /** 이 게임의 규칙 한 줄: 두 패 사이의 빈칸을 누른다. 이번 판의 그림으로 그린다. */
+  private drawRule(rs: RenderState): void {
     const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
-
-    // Stage display
-    ctx.fillStyle = '#FFD700';
-    ctx.font = `bold ${bs}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      `STAGE ${rs.stage}`,
-      this.width / 2,
-      buttonY + bs
-    );
-
-    rs.buttons.forEach(b => this.drawButton(b));
+    const head = menuHead(rs.state as GameStateValue, this.layout, rs.buttons);
+    const tile = this.assets.getBlockImage(rs.board.flat().find(t => t !== 0) ?? 1);
+    const s = Math.min(head.h * 0.4, head.w / 5.5);
+    const x = (this.width - s * 5) / 2, y = head.y;
+    const mid = x + s * 2.5, cy = y + s / 2;
+    for (const i of [1, 2, 3]) {
+      roundRect(ctx, x + s * (i + 0.04), y + s * 0.04, s * 0.92, s * 0.92, s * 0.1);
+      ctx.fillStyle = FELT;
+      ctx.fill();
+    }
+    ctx.strokeStyle = GOLD;
+    ctx.lineWidth = Math.max(2, s * 0.06);
+    ctx.beginPath();
+    ctx.moveTo(x + s, cy);
+    ctx.lineTo(x + s * 4, cy);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(mid, cy, s * 0.22, 0, Math.PI * 2);
+    ctx.fillStyle = GOLD;
+    ctx.fill();
+    ctx.drawImage(tile, x, y, s, s);
+    ctx.drawImage(tile, x + s * 4, y, s, s);
   }
 
   private drawPauseScreen(rs: RenderState): void {
-    this.drawOverlay();
-
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
-
-    // Title
-    ctx.fillStyle = '#FFF';
-    ctx.font = `bold ${bs}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('PAUSED', this.width / 2, buttonY);
-
-    rs.buttons.forEach(b => this.drawButton(b));
-
-    // Version
-    ctx.fillStyle = '#666';
-    ctx.font = `${Math.floor(bs * 0.3)}px monospace`;
-    ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(`v${BoardProfile.versionName}`, this.layout.endX, this.layout.endY + bs);
+    this.drawHead(rs, '잠깐 멈춤', IVORY, [[`스테이지 ${rs.stage}, 남은 시간 ${rs.time}초`, SOFT], [`점수 ${number(rs.score)}`, GOLD]]);
+    this.drawMenu(rs);
+    write(this.ctx, `v${BoardProfile.versionName}`, this.width - 12, this.height - 14, 12, SOFT, 'right', 500);
   }
 
   private drawEndScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawOverlay();
-
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
-
-    // Win text
-    ctx.fillStyle = '#FFD700';
-    ctx.font = `bold ${bs * 1.5}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('YOU WIN!', this.width / 2, buttonY + bs * 2);
-
-    // Score
-    ctx.fillStyle = '#FFF';
-    ctx.font = `bold ${bs * 0.6}px sans-serif`;
-    ctx.fillText(
-      `Score: ${rs.score}`,
-      this.width / 2,
-      buttonY + bs * 4
-    );
-
-    rs.buttons.forEach(b => this.drawButton(b));
+    this.drawHead(rs, `스테이지 ${rs.stage} 완료!`, GOLD, [[`점수 ${number(rs.score)}`, IVORY]]);
+    this.drawMenu(rs);
   }
 
   private drawGameoverScreen(rs: RenderState): void {
-    this.drawOverlay();
-
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
-
-    // Game Over
-    const goBtn = this.assets.getButtonImage('gameover');
-    if (goBtn) {
-      ctx.drawImage(goBtn, buttonX, buttonY, buttonW, buttonH);
-    }
-
-    // Score display
-    ctx.fillStyle = '#FFF';
-    ctx.font = `bold ${Math.floor(bs * 0.6)}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      `Score: ${rs.score}`,
-      this.width / 2,
-      buttonY + bs * 2.5
-    );
-
-    rs.buttons.forEach(b => this.drawButton(b));
+    const best = rs.score > 0 && rs.score >= rs.highScore;
+    this.drawHead(rs, '게임 오버', IVORY, [
+      [`스테이지 ${rs.stage}, 점수 ${number(rs.score)}`, GOLD],
+      [best ? '지금까지 가장 높은 점수예요!' : `최고 점수 ${number(rs.highScore)}`, SOFT],
+    ]);
+    this.drawMenu(rs);
   }
 
   private drawCursor(r: Rect): void {
     const ctx = this.ctx;
     const w = Math.max(3, this.layout.blockSize * 0.08);
     ctx.save();
-    ctx.lineJoin = 'round';
-    // A dark rim keeps the gold visible on light tiles and yellow buttons
-    ctx.strokeStyle = '#1a1a2e';
-    ctx.lineWidth = w * 2;
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
-    ctx.strokeStyle = '#FFD700';
+    roundRect(ctx, r.x, r.y, r.w, r.h, Math.min(r.w, r.h) * 0.18);
+    // A dark rim keeps the gold visible on light tiles and gold buttons
+    ctx.strokeStyle = INK;
+    ctx.lineWidth = w * 2.2;
+    ctx.stroke();
+    ctx.strokeStyle = GOLD;
     ctx.lineWidth = w;
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.stroke();
     ctx.restore();
   }
 
+  /** 잠깐 보이는 알림. 어느 화면에서도 단추를 가리지 않는 맨 위에 놓는다. */
   private drawNotice(text: string): void {
     const ctx = this.ctx;
-    const size = Math.max(13, Math.min(22, this.width / 28));
+    const size = Math.max(13, Math.min(20, this.width / 28));
     ctx.save();
-    ctx.font = `bold ${size}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const w = Math.min(this.width - 16, ctx.measureText(text).width + size * 2);
+    ctx.font = `700 ${size}px sans-serif`;
+    const w = Math.min(this.width - 16, ctx.measureText(text).width + size * 2.4);
     const h = size * 2.2;
-    const y = this.height - h * 0.75; // below the buttons of every screen
-    ctx.fillStyle = 'rgba(15, 15, 35, 0.92)';
-    ctx.fillRect((this.width - w) / 2, y - h / 2, w, h);
-    ctx.strokeStyle = '#FFD700';
-    ctx.lineWidth = 2;
-    ctx.strokeRect((this.width - w) / 2, y - h / 2, w, h);
-    ctx.fillStyle = '#FFF';
-    ctx.fillText(text, this.width / 2, y, w - size);
-    ctx.restore();
-  }
-
-  private drawButton(b: Button): void {
-    const img = this.assets.getButtonImage(b.id);
-    if (img) this.ctx.drawImage(img, b.x, b.y, b.w, b.h);
-  }
-
-  private drawMuteIcon(x: number, y: number, size: number, muted: boolean): void {
-    const ctx = this.ctx;
-    ctx.save();
-    ctx.fillStyle = muted ? '#666' : '#AAA';
-    ctx.font = `${Math.floor(size * 0.85)}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(muted ? '\uD83D\uDD07' : '\uD83D\uDD0A', x + size / 2, y + size / 2);
-    if (muted) {
-      ctx.strokeStyle = '#E74C3C';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(x + size * 0.15, y + size * 0.15);
-      ctx.lineTo(x + size * 0.85, y + size * 0.85);
-      ctx.stroke();
-    }
+    roundRect(ctx, (this.width - w) / 2, 8, w, h, h / 2);
+    ctx.fillStyle = INK;
+    ctx.fill();
+    write(ctx, text, this.width / 2, 8 + h / 2, size, IVORY, 'center', 700, w - size);
     ctx.restore();
   }
 
   private drawOverlay(): void {
-    this.ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    this.ctx.fillStyle = 'rgba(13, 53, 44, 0.9)';
     this.ctx.fillRect(0, 0, this.width, this.height);
   }
 }

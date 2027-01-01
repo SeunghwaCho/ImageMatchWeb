@@ -29,27 +29,37 @@ export interface Layout {
   startY: number;
   endX: number;
   endY: number;
-  buttonX: number;
-  buttonY: number;
-  buttonW: number;
-  buttonH: number;
+  /** 넓은 화면: 점수는 판의 왼쪽, 단추는 오른쪽. 아니면 판의 위와 아래. */
+  wide: boolean;
+  /** 스테이지와 점수를 적는 자리. */
+  info: Rect;
+  /** 시간 막대. 넓은 화면에서는 세로로 선다. */
+  timer: Rect;
 }
 
+/** 판 말고 위아래로(좁은 화면), 좌우로(넓은 화면) 필요한 것까지 더한 칸 수. */
+const TALL_ROWS = 15.9, WIDE_ROWS = 12.6, WIDE_COLS = 16.4;
+
+/** 판이 더 커지는 쪽으로 놓는다. */
 export function computeLayout(width: number, height: number): Layout {
   const { boardWidth, boardHeight } = BoardProfile;
-  const blockSize = Math.min(Math.floor(width / boardWidth), Math.floor(height / (boardHeight + 5.5)));
-  const startX = Math.floor((width - blockSize * boardWidth) / 2);
-  const startY = Math.floor(blockSize * 1.5);
-  const buttonW = blockSize * 4;
-  return {
-    width, height, blockSize, startX, startY,
-    endX: startX + blockSize * boardWidth,
-    endY: startY + blockSize * boardHeight,
-    buttonX: Math.floor((width - buttonW) / 2),
-    buttonY: blockSize * 2,
-    buttonW,
-    buttonH: Math.floor(blockSize * 1.5),
-  };
+  const tall = Math.min(Math.floor((width - 4) / boardWidth), Math.floor(height / TALL_ROWS));
+  const side = Math.min(Math.floor(width / WIDE_COLS), Math.floor(height / WIDE_ROWS));
+  const wide = side > tall;
+  const bs = wide ? side : tall;
+  const startX = Math.floor((width - bs * boardWidth) / 2);
+  const top = (height - bs * TALL_ROWS) / 2;
+  const startY = Math.floor(wide ? (height - bs * boardHeight) / 2 : top + bs * 2.15);
+  const endX = startX + bs * boardWidth;
+  const endY = startY + bs * boardHeight;
+  const timer = wide
+    ? { x: startX - bs * 0.85, y: startY, w: bs * 0.45, h: endY - startY }
+    : { x: startX + bs * 0.1, y: startY - bs * 0.8, w: endX - startX - bs * 0.2, h: bs * 0.55 };
+  const infoW = Math.min(bs * 5, timer.x - bs * 0.55);
+  const info = wide
+    ? { x: timer.x - bs * 0.35 - infoW, y: startY, w: infoW, h: endY - startY }
+    : { x: timer.x, y: top + bs * 0.25, w: timer.w, h: bs };
+  return { width, height, blockSize: bs, startX, startY, endX, endY, wide, info, timer };
 }
 
 export const contains = (r: Rect, p: Point): boolean =>
@@ -61,33 +71,60 @@ export function cellAt(l: Layout, p: Point): Point | null {
   return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
 }
 
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
+
+/** 메뉴 화면: 위에 제목 자리, 그 아래 단추 count 개가 한 줄로 선다. */
+function menu(state: GameStateValue, l: Layout, count: number): { head: Rect; at: (i: number) => Rect } {
+  const w = Math.min(l.width * 0.74, 340);
+  const h = clamp(l.height * 0.075, 44, 64);
+  const step = h * 1.26;
+  const headH = state === GameStateType.IDLE ? clamp(l.height * 0.34, 110, 300) : clamp(l.height * 0.26, 90, 210);
+  const top = (l.height - headH - step * count + (step - h)) / 2;
+  const x = (l.width - w) / 2;
+  return { head: { x: 16, y: top, w: l.width - 32, h: headH }, at: i => ({ x, y: top + headH + step * i, w, h }) };
+}
+
+/** 메뉴 화면의 제목 자리. */
+export const menuHead = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, buttons.length).head;
+
 /** 그 상태의 화면에 있는 단추들. */
 export function buttonsFor(state: GameStateValue, l: Layout, canChallenge: boolean): Button[] {
+  if (state === GameStateType.PLAY) return playButtons(l);
+
+  const newGame: Entry = ['newgame', '새 게임', { type: 'NEW_GAME' }];
+  const rest: Entry[] = [
+    ...(canChallenge ? [['challenge', '도전', { type: 'CHALLENGE' }] as Entry] : []),
+    ['help', '도움말', { type: 'HELP', to: 'open' }],
+  ];
+  const list: Entry[] =
+    state === GameStateType.PAUSE ? [['resume', '이어 하기', { type: 'RESUME' }], newGame, ...rest]
+    : state === GameStateType.END ? [['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]]
+    : state === GameStateType.GAMEOVER ? [['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], newGame, ...rest]
+    : [['start', '시작', { type: 'PLAY' }], rest[rest.length - 1]];
+  const { at } = menu(state, l, list.length);
+  return list.map(([id, text, command], i) => ({
+    id, text, command, primary: i === 0, ...at(i),
+    // Anywhere on the screen continues
+    ...(id === 'win' ? { hit: { x: 0, y: 0, w: l.width, h: l.height } } : {}),
+  }));
+}
+
+type Entry = [ButtonId, string, AppCommand];
+
+function playButtons(l: Layout): Button[] {
   const bs = l.blockSize;
-  const big = (id: ButtonId, row: number, command: AppCommand): Button =>
-    ({ id, command, x: l.buttonX, y: l.buttonY + bs * row, w: l.buttonW, h: l.buttonH });
-  const challenge = (row: number): Button[] => (canChallenge ? [big('challenge', row, { type: 'CHALLENGE' })] : []);
-
-  const help = (row: number): Button => big('help', row, { type: 'HELP', to: 'open' });
-
-  switch (state) {
-    case GameStateType.PLAY: {
-      const y = l.endY + Math.floor(bs * 0.2);
-      const mute = bs * 0.7;
-      return [
-        { id: 'mute', command: { type: 'MUTE_TOGGLE' }, x: l.endX - bs * 5, y: y + (bs - mute) / 2, w: mute, h: mute },
-        { id: 'hint', command: { type: 'HINT' }, x: l.endX - bs * 3, y, w: bs, h: bs },
-        { id: 'pause', command: { type: 'PAUSE' }, x: l.endX - bs, y, w: bs, h: bs },
-      ];
-    }
-    case GameStateType.PAUSE:
-      return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7), help(canChallenge ? 10 : 7)];
-    case GameStateType.END:
-      // Anywhere on the screen continues
-      return [{ ...big('win', 5, { type: 'WIN_CONTINUE' }), hit: { x: 0, y: 0, w: l.width, h: l.height } }];
-    case GameStateType.GAMEOVER:
-      return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8), help(canChallenge ? 10 : 8)];
-    default:
-      return [big('start', 2, { type: 'PLAY' }), help(5)];
+  const mute: Entry = ['mute', '소리', { type: 'MUTE_TOGGLE' }];
+  const hint: Entry = ['hint', '힌트', { type: 'HINT' }];
+  const pause: Entry = ['pause', '멈춤', { type: 'PAUSE' }];
+  if (l.wide) {
+    const h = Math.max(44, bs * 1.25);
+    const step = h + bs * 0.5;
+    const top = (l.height - h - step * 2) / 2;
+    return [pause, hint, mute].map(([id, text, command], i) =>
+      ({ id, text, command, x: l.endX + bs * 0.7, y: top + step * i, w: Math.max(104, bs * 3.1), h }));
   }
+  const y = l.endY + bs * 0.35, h = bs * 1.2, small = bs * 1.6;
+  const left = l.timer.x, w = l.timer.w, gap = bs * 0.25;
+  const place: [Entry, number, number][] = [[mute, left, small], [hint, left + small + gap, w - (small + gap) * 2], [pause, left + w - small, small]];
+  return place.map(([[id, text, command], x, bw]) => ({ id, text, command, x, y, w: bw, h }));
 }

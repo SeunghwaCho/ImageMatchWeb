@@ -4,6 +4,7 @@
 import { Board } from '../game/Board';
 import { BoardProfile } from '../game/BoardProfile';
 import { Button } from '../ui/Layout';
+import { roundRect } from '../ui/paint';
 import { BOARD_TILES, BoardFig, Face, Fig, HELP_PAGES, HelpBlock, HelpPage } from './pages';
 
 /** 글자의 폭(px). 그리는 쪽과 시험이 저마다 준다. */
@@ -58,16 +59,6 @@ export function solve(fig: BoardFig): { x: number; y: number }[] {
   const grid = b.getBoard();
   fig.rows.forEach((r, y) => [...r].forEach((c, x) => { grid[y][x] = BOARD_TILES[c] ?? 0; }));
   return b.getRemovableBlocks(...fig.tap).map(({ x, y }) => ({ x, y }));
-}
-
-function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
 }
 
 function write(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, px: number, bold: boolean, color: string, align: CanvasTextAlign = 'left'): void {
@@ -212,7 +203,7 @@ export class HelpBook {
   private drawButton(ctx: CanvasRenderingContext2D, b: Button): void {
     const entry = b.id.startsWith('help-page');
     roundRect(ctx, b.x, b.y, b.w, b.h, Math.min(10, b.h / 3));
-    ctx.fillStyle = b.primary ? '#2f7fd0' : entry ? '#2f6f96' : '#5a6b82';
+    ctx.fillStyle = b.primary ? '#17745d' : entry ? '#1a6150' : '#5d6a72';
     ctx.fill();
     const text = b.text ?? '';
     let px = clamp(b.h * 0.42, 13, 22);

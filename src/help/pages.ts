@@ -93,7 +93,7 @@ export const HELP_PAGES: readonly HelpPage[] = [
     row({ k: 'button', id: 'hint', label: '힌트 단추' }),
     say('bohee_tip', '힌트를 누르면 노란 줄이 나와. 줄이 모이는 점선 빈칸을 누르면 돼.'),
     say('bohee_book', `힌트는 ${R.firstHints}개로 시작하고 ${R.maxHints}개까지 모을 수 있어. 힌트 그림을 지우거나 스테이지를 깨다 보면 늘어나.`),
-    say('jihee_good', '단추 옆의 숫자가 남은 힌트구나.'),
+    say('jihee_good', '단추에 적힌 숫자가 남은 힌트구나.'),
   ] },
   { title: '쉬었다 하기', blocks: [
     say('jihee_ask', '하다가 전화가 오면 어떡해?'),
@@ -121,7 +121,7 @@ export const HELP_PAGES: readonly HelpPage[] = [
   ] },
   { title: '소리와 그림', blocks: [
     say('jihee_ask', '소리를 끄고 싶으면?'),
-    say('bohee_tip', '판 아래의 스피커 그림을 눌러. 소리를 끄면 진동도 같이 멈춰.'),
+    say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
     say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
     say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
     say('bohee_happy', '우리 둘은 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),

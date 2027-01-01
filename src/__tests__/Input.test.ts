@@ -3,7 +3,7 @@ import { AppCommand } from '../input/Command';
 import { InputRouter } from '../input/InputRouter';
 import { PadReader, PadSnapshot, REPEAT_EVERY, REPEAT_FIRST, isStandardPad } from '../input/PadReader';
 import { keyCommand } from '../input/devices/keyboard';
-import { buttonsFor, cellAt, computeLayout } from '../ui/Layout';
+import { buttonsFor, cellAt, computeLayout, menuHead } from '../ui/Layout';
 
 const SIZES: [string, number, number][] = [
   ['폴드 접힘', 360, 840], ['폴드 펼침', 884, 1104], ['FHD 가로', 1920, 1080], ['FHD 세로', 1080, 1920], ['전화기 가로', 740, 360],
@@ -23,6 +23,36 @@ describe('Layout', () => {
         for (const o of list) {
           if (o !== b) expect(b.x + b.w <= o.x || o.x + o.w <= b.x || b.y + b.h <= o.y || o.y + o.h <= b.y).toBe(true);
         }
+      }
+    }
+  });
+
+  test.each(SIZES)('%s: 판과 시간 막대와 점수 자리가 화면 안에 있고 겹치지 않는다', (_n, w, h) => {
+    const l = computeLayout(w, h);
+    const board = { x: l.startX, y: l.startY, w: l.endX - l.startX, h: l.endY - l.startY };
+    const all = [board, l.timer, l.info, ...buttonsFor(GameStateType.PLAY, l, true)];
+    for (const r of all) {
+      expect(Math.min(r.x, r.y)).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.w).toBeLessThanOrEqual(w);
+      expect(r.y + r.h).toBeLessThanOrEqual(h);
+      for (const o of all) if (o !== r) expect(r.x + r.w <= o.x || o.x + o.w <= r.x || r.y + r.h <= o.y || o.y + o.h <= r.y).toBe(true);
+    }
+  });
+
+  test('가로로 넓으면 점수와 단추를 옆에 두어 판을 키운다', () => {
+    expect(SIZES.map(([, w, h]) => computeLayout(w, h).wide)).toEqual([false, false, true, false, true]);
+    const l = computeLayout(1920, 1080);
+    expect(l.endY - l.startY).toBeGreaterThan(1080 * 0.9);
+  });
+
+  test('메뉴의 제목 자리는 화면 안에 있고 단추와 겹치지 않는다', () => {
+    for (const [, w, h] of SIZES) {
+      const l = computeLayout(w, h);
+      for (const state of STATES.filter(s => s !== GameStateType.PLAY)) {
+        const list = buttonsFor(state, l, true);
+        const head = menuHead(state, l, list);
+        expect(head.y).toBeGreaterThanOrEqual(0);
+        expect(head.y + head.h).toBeLessThanOrEqual(list[0].y + 0.01);
       }
     }
   });
@@ -139,7 +169,22 @@ describe('InputRouter', () => {
     router.emit({ t: 'press' });
     move(0, -1);
     router.emit({ t: 'press' });
-    expect(sent).toEqual([{ type: 'PAUSE' }, { type: 'HINT' }, { type: 'REMOVE', x: 5, y: 11 }]);
+    expect(sent).toEqual([{ type: 'PAUSE' }, { type: 'HINT' }, { type: 'REMOVE', x: 4, y: 11 }]);
+  });
+
+  test('넓은 화면에서는 맨 오른쪽에서 옆의 단추로 갔다 돌아온다', () => {
+    const wide = computeLayout(1920, 1080);
+    const got: AppCommand[] = [];
+    const r = new InputRouter(() => ({ state, layout: wide, buttons: buttonsFor(state, wide, true) }), c => { if (c.type !== 'CURSOR_MOVED') got.push(c); });
+    const go = (dx: number, dy: number, n = 1): void => { for (let i = 0; i < n; i++) r.emit({ t: 'move', dx, dy }); };
+    go(0, 1, 20); // 맨 아래에서 더 내려가지 않는다
+    r.emit({ t: 'press' });
+    go(1, 0, 20);
+    go(0, -1, 5);
+    for (let i = 0; i < 3; i++) { r.emit({ t: 'press' }); go(0, 1); }
+    go(-1, 0);
+    r.emit({ t: 'press' });
+    expect(got).toMatchObject([{ type: 'REMOVE', x: 3, y: 11 }, { type: 'PAUSE' }, { type: 'HINT' }, { type: 'MUTE_TOGGLE' }, { type: 'REMOVE', x: 7 }]);
   });
 
   test.each([

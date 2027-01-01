@@ -1,5 +1,10 @@
 import { BoardProfile } from '../game/BoardProfile';
 import { assetUrl } from '../assetUrl';
+import { Icon, paintCell, paintIcon, paintKey, paintTile } from './paint';
+
+const HINT_FRAME = 66;
+/** 처음부터 있던 그림(60px)은 왼쪽과 위 가장자리에 밝은 줄이 한 화소 있다. */
+const OLD_EDGE = 1;
 
 export class AssetGenerator {
   private blockImages: CanvasImageSource[] = [];
@@ -9,7 +14,6 @@ export class AssetGenerator {
 
   // Raw loaded PNG images (originals, not resized)
   private rawBlockImages: (HTMLImageElement | null)[] = [];
-  private rawButtonImages: Map<string, HTMLImageElement> = new Map();
   private imagesLoaded = false;
 
   // Color palette for block types (65 unique colors + special) — used as fallback
@@ -42,27 +46,10 @@ export class AssetGenerator {
     '\u2B25', '\u2B26', '\u2B27', '\u2B28', '\u2B29', '\u2B2A',
   ];
 
-  // Button name -> PNG filename mapping
-  private static readonly BUTTON_FILE_MAP: Record<string, string> = {
-    'newgame': 'newgame.png',
-    'start': 'start.png',
-    'pause': 'pause.png',
-    'resume': 'resume.png',
-    'win': 'win.png',
-    'gameover': 'gameover.png',
-    'tryagain': 'tryagain.png',
-    'hint': 'hint_button.png',
-    'challenge': 'challenge.png',
-    'help': 'help.png',
-    'highscore': 'highscore.png',
-    'timerbar': 'time.png',
-  };
-
   constructor(blockSize: number) {
     this.blockSize = blockSize;
     this.dpr = window.devicePixelRatio || 1;
-    this.generateBlockImages();
-    this.generateButtonImages();
+    this.paintAll(() => null);
   }
 
   /**
@@ -84,27 +71,7 @@ export class AssetGenerator {
       blockPromises.push(this.loadImage(`assets/tiles/${i}.png`));
     }
 
-    // Load button images
-    const buttonEntries = Object.entries(AssetGenerator.BUTTON_FILE_MAP);
-    const buttonPromises = buttonEntries.map(([, filename]) =>
-      this.loadImage(`assets/buttons/${filename}`)
-    );
-
-    const [blockResults, buttonResults] = await Promise.all([
-      Promise.all(blockPromises),
-      Promise.all(buttonPromises),
-    ]);
-
-    this.rawBlockImages = blockResults;
-
-    this.rawButtonImages.clear();
-    buttonEntries.forEach(([name], idx) => {
-      const img = buttonResults[idx];
-      if (img) {
-        this.rawButtonImages.set(name, img);
-      }
-    });
-
+    this.rawBlockImages = await Promise.all(blockPromises);
     this.imagesLoaded = true;
 
     // Redraw at current block size using loaded images
@@ -117,8 +84,7 @@ export class AssetGenerator {
     if (this.imagesLoaded) {
       this.rebuildFromLoaded();
     } else {
-      this.generateBlockImages();
-      this.generateButtonImages();
+      this.paintAll(() => null);
     }
   }
 
@@ -137,46 +103,39 @@ export class AssetGenerator {
 
   // ------- Private helpers -------
 
-  /**
-   * Rebuild all block and button canvases from loaded raw images.
-   */
+  /** 읽은 그림으로 패를 다시 만든다. 그림은 한 번만 그려 두고 프레임마다 옮겨 찍는다. */
   private rebuildFromLoaded(): void {
-    this.blockImages = [];
+    this.paintAll(i => this.rawBlockImages[i] ?? null);
+  }
+
+  private paintAll(picture: (i: number) => HTMLImageElement | null): void {
     const bs = this.blockSize;
-
-    for (let i = 0; i <= BoardProfile.LAST_TILE; i++) {
-      const raw = i < this.rawBlockImages.length ? this.rawBlockImages[i] : null;
-      if (raw) {
-        this.blockImages.push(this.drawImageToCanvas(raw, bs, bs));
-      } else {
-        this.blockImages.push(this.createFallbackBlock(i, bs));
-      }
-    }
-
-    this.buttonImages.clear();
-    for (const [name] of Object.entries(AssetGenerator.BUTTON_FILE_MAP)) {
-      const raw = this.rawButtonImages.get(name);
-      if (raw) {
-        // Determine target dimensions based on the raw image aspect ratio
-        const aspect = raw.naturalWidth / raw.naturalHeight;
-        let w: number;
-        let h: number;
-        if (name === 'timerbar') {
-          w = bs * 8;
-          h = bs - 10;
-        } else if (name === 'pause' || name === 'hint') {
-          w = bs;
-          h = bs;
-        } else {
-          // Preserve aspect ratio with height = bs * 1.5
-          h = Math.floor(bs * 1.5);
-          w = Math.floor(h * aspect);
+    this.blockImages = Array.from({ length: BoardProfile.LAST_TILE + 1 }, (_, i) => {
+      const raw = picture(i);
+      return this.canvas(bs, ctx => {
+        if (i === 0) paintCell(ctx, bs);
+        else if (i === HINT_FRAME) ctx.drawImage(raw ?? this.createFallbackBlock(i, bs), 0, 0, bs, bs);
+        else if (raw) paintTile(ctx, bs, raw, raw.naturalWidth, raw.naturalHeight, i <= BoardProfile.NANHEE ? OLD_EDGE : 0);
+        else {
+          const made = this.createFallbackBlock(i, bs);
+          paintTile(ctx, bs, made, made.width, made.height, 0);
         }
-        this.buttonImages.set(name, this.drawImageToCanvas(raw, w, h));
-      } else {
-        this.buttonImages.set(name, this.createFallbackButton(name, bs));
-      }
+      });
+    });
+    this.buttonImages.clear();
+    for (const icon of ['pause', 'hint'] as Icon[]) {
+      this.buttonImages.set(icon, this.canvas(bs, ctx => paintIcon(ctx, icon, bs / 2, paintKey(ctx, 0, 0, bs, bs, false, false), bs * 0.56)));
     }
+  }
+
+  private canvas(size: number, paint: (ctx: CanvasRenderingContext2D) => void): HTMLCanvasElement {
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = Math.ceil(size * this.dpr);
+    const ctx = canvas.getContext('2d')!;
+    ctx.scale(canvas.width / size, canvas.height / size);
+    ctx.imageSmoothingQuality = 'high';
+    paint(ctx);
+    return canvas;
   }
 
   /**
@@ -195,20 +154,6 @@ export class AssetGenerator {
   }
 
   /**
-   * Draw an HTMLImageElement onto an offscreen canvas at the given dimensions.
-   */
-  private drawImageToCanvas(img: HTMLImageElement, w: number, h: number): HTMLCanvasElement {
-    const dpr = this.dpr;
-    const canvas = document.createElement('canvas');
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    const ctx = canvas.getContext('2d')!;
-    ctx.scale(dpr, dpr);
-    ctx.drawImage(img, 0, 0, w, h);
-    return canvas;
-  }
-
-  /**
    * Create a colored fallback block canvas (procedural) for missing images.
    */
   private createFallbackBlock(i: number, bs: number): HTMLCanvasElement {
@@ -219,13 +164,7 @@ export class AssetGenerator {
     const ctx = canvas.getContext('2d')!;
     ctx.scale(dpr, dpr);
 
-    if (i === 0) {
-      ctx.fillStyle = '#1a1a2e';
-      ctx.fillRect(0, 0, bs, bs);
-      ctx.strokeStyle = '#16213e';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(0, 0, bs, bs);
-    } else if (i === 66) {
+    if (i === 66) {
       ctx.fillStyle = 'rgba(255, 255, 0, 0.4)';
       ctx.fillRect(0, 0, bs, bs);
       ctx.strokeStyle = '#FFD700';
@@ -287,104 +226,6 @@ export class AssetGenerator {
     }
 
     return canvas;
-  }
-
-  /**
-   * Create a colored fallback button canvas (procedural) for missing images.
-   */
-  private createFallbackButton(name: string, bs: number): HTMLCanvasElement {
-    const buttonDefs: Record<string, [string, string]> = {
-      'newgame': ['NEW GAME', '#E74C3C'],
-      'start': ['START', '#2ECC71'],
-      'pause': ['\u23F8', '#F39C12'],
-      'resume': ['RESUME', '#3498DB'],
-      'win': ['YOU WIN! \u25B6', '#FFD700'],
-      'gameover': ['GAME OVER', '#C0392B'],
-      'tryagain': ['TRY AGAIN', '#E67E22'],
-      'hint': ['HINT', '#9B59B6'],
-      'challenge': ['CHALLENGE', '#8E44AD'],
-      'highscore': ['HIGH:', '#2C3E50'],
-    };
-
-    if (name === 'timerbar') {
-      const dpr = this.dpr;
-      const canvas = document.createElement('canvas');
-      const w = bs * 8;
-      const h = bs - 10;
-      canvas.width = w * dpr;
-      canvas.height = h * dpr;
-      const ctx = canvas.getContext('2d')!;
-      ctx.scale(dpr, dpr);
-      const g = ctx.createLinearGradient(0, 0, w, 0);
-      g.addColorStop(0, '#2ECC71');
-      g.addColorStop(0.5, '#F1C40F');
-      g.addColorStop(1, '#E74C3C');
-      ctx.fillStyle = g;
-      ctx.fillRect(0, 0, w, h);
-      return canvas;
-    }
-
-    const dpr = this.dpr;
-    const [text, color] = buttonDefs[name] ?? [name.toUpperCase(), '#555555'];
-    const isSmall = name === 'pause' || name === 'hint';
-    const w = isSmall ? bs : bs * 4;
-    const h = isSmall ? bs : Math.floor(bs * 1.5);
-
-    const canvas = document.createElement('canvas');
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
-    const ctx = canvas.getContext('2d')!;
-    ctx.scale(dpr, dpr);
-
-    const gradient = ctx.createLinearGradient(0, 0, 0, h);
-    gradient.addColorStop(0, color);
-    gradient.addColorStop(1, this.darkenColor(color, 30));
-    ctx.fillStyle = gradient;
-
-    const r = Math.min(10, Math.floor(bs * 0.08));
-    ctx.beginPath();
-    ctx.moveTo(r, 0);
-    ctx.lineTo(w - r, 0);
-    ctx.quadraticCurveTo(w, 0, w, r);
-    ctx.lineTo(w, h - r);
-    ctx.quadraticCurveTo(w, h, w - r, h);
-    ctx.lineTo(r, h);
-    ctx.quadraticCurveTo(0, h, 0, h - r);
-    ctx.lineTo(0, r);
-    ctx.quadraticCurveTo(0, 0, r, 0);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.3)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.fillStyle = '#FFFFFF';
-    const fontSize = isSmall ? Math.floor(bs * 0.5) : Math.floor(h * 0.4);
-    ctx.font = `bold ${fontSize}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, w / 2, h / 2);
-
-    return canvas;
-  }
-
-  // ---- Initial procedural generation (before images load) ----
-
-  private generateBlockImages(): void {
-    this.blockImages = [];
-    const bs = this.blockSize;
-    for (let i = 0; i <= 67; i++) {
-      this.blockImages.push(this.createFallbackBlock(i, bs));
-    }
-  }
-
-  private generateButtonImages(): void {
-    this.buttonImages.clear();
-    const bs = this.blockSize;
-    for (const name of Object.keys(AssetGenerator.BUTTON_FILE_MAP)) {
-      this.buttonImages.set(name, this.createFallbackButton(name, bs));
-    }
   }
 
   private darkenColor(hex: string, amount: number): string {

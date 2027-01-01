@@ -77,6 +77,7 @@ src/
 ├── ui/
 │   ├── Layout.ts           # 판과 단추의 자리. 그리기와 누르기가 함께 쓴다
 │   ├── Renderer.ts         # 그리기
+│   ├── paint.ts            # 탁자의 모양: 색, 패, 단추, 아이콘
 │   └── AssetGenerator.ts   # 그림 불러오기(없으면 대신 그린다)
 ├── storage/
 │   ├── GameStorage.ts      # IndexedDB

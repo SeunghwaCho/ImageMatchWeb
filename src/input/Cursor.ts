@@ -15,8 +15,8 @@ export interface CursorView {
 const clamp = (v: number, max: number): number => Math.max(0, Math.min(max, v));
 const centerX = (r: Rect): number => r.x + r.w / 2;
 const centerY = (r: Rect): number => r.y + r.h / 2;
-const nearest = (list: Button[], x: number): Button =>
-  list.reduce((a, b) => (Math.abs(centerX(b) - x) < Math.abs(centerX(a) - x) ? b : a));
+const nearest = (list: Button[], center: (r: Rect) => number, to: number): Button =>
+  list.reduce((a, b) => (Math.abs(center(b) - to) < Math.abs(center(a) - to) ? b : a));
 
 export class Cursor {
   /** 글쇠나 조이패드를 쓰는 동안에만 보인다. */
@@ -43,20 +43,26 @@ export class Cursor {
   }
 
   move(v: CursorView, dx: number, dy: number): void {
+    const { wide, startX, startY, blockSize: bs } = v.layout;
+    const lastX = BoardProfile.boardWidth - 1, lastY = BoardProfile.boardHeight - 1;
     const cell = this.cellOn(v);
     if (cell) {
-      if (dy > 0 && cell.y === BoardProfile.boardHeight - 1) {
-        this.buttonId = nearest(v.buttons, v.layout.startX + (cell.x + 0.5) * v.layout.blockSize).id;
+      // 단추는 넓은 화면에서는 판의 오른쪽, 아니면 아래에 있다
+      if (wide ? dx > 0 && cell.x === lastX : dy > 0 && cell.y === lastY) {
+        this.buttonId = (wide
+          ? nearest(v.buttons, centerY, startY + (cell.y + 0.5) * bs)
+          : nearest(v.buttons, centerX, startX + (cell.x + 0.5) * bs)).id;
         return;
       }
-      this.cell = { x: clamp(cell.x + dx, BoardProfile.boardWidth - 1), y: clamp(cell.y + dy, BoardProfile.boardHeight - 1) };
+      this.cell = { x: clamp(cell.x + dx, lastX), y: clamp(cell.y + dy, lastY) };
       return;
     }
     const at = this.buttonOn(v);
     if (!at) return;
-    if (v.state === GameStateType.PLAY && dy < 0) {
-      const x = Math.floor((centerX(at) - v.layout.startX) / v.layout.blockSize);
-      this.cell = { x: clamp(x, BoardProfile.boardWidth - 1), y: BoardProfile.boardHeight - 1 };
+    if (v.state === GameStateType.PLAY && (wide ? dx < 0 : dy < 0)) {
+      this.cell = wide
+        ? { x: lastX, y: clamp(Math.floor((centerY(at) - startY) / bs), lastY) }
+        : { x: clamp(Math.floor((centerX(at) - startX) / bs), lastX), y: lastY };
       this.buttonId = null;
       return;
     }
