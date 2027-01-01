@@ -1,6 +1,6 @@
 """새 타일(68번부터)을 gamemaker 의 그림 엔진으로 그린다.
 
-    python tools/make_tiles.py <gamemaker 저장소> [--out assets/blocks] [--sheet 견본.png]
+    python tools/make_tiles.py <gamemaker 저장소> [--out assets/tiles] [--sheet 견본.png]
 
 gamemaker/core/pixelart.py 의 Canvas 와 색상 램프를 쓴다(표준 라이브러리만 필요). gamemaker 저장소는 읽기만 한다.
 좌표는 64칸 격자이고, 네 배로 그린 뒤 줄여 가장자리를 부드럽게 한다. 난수가 없어 언제나 같은 그림이 나온다.
@@ -690,7 +690,7 @@ def draw(job):
 def main():
     ap = argparse.ArgumentParser(description="새 타일 그리기")
     ap.add_argument("gamemaker", type=pathlib.Path, help="gamemaker 저장소 폴더")
-    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent / "assets/blocks")
+    ap.add_argument("--out", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent.parent / "assets/tiles")
     ap.add_argument("--sheet", type=pathlib.Path, help="모두 늘어놓은 견본 PNG")
     args = ap.parse_args()
     load(args.gamemaker)
@@ -698,7 +698,7 @@ def main():
         tiles = list(pool.map(draw, [(args.gamemaker, i) for i in range(len(TILES))]))
     args.out.mkdir(parents=True, exist_ok=True)
     for i, rows in enumerate(tiles):
-        (args.out / f"block{FIRST + i}.png").write_bytes(PNG.encode(PX.image_from_rows(rows)))
+        (args.out / f"{FIRST + i}.png").write_bytes(PNG.encode(PX.image_from_rows(rows)))
     if args.sheet:
         cols = 9
         bg = col("#404040")

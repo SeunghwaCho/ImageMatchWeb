@@ -52,6 +52,7 @@ export class AssetGenerator {
     'tryagain': 'tryagain.png',
     'hint': 'hint_button.png',
     'challenge': 'challenge.png',
+    'help': 'help.png',
     'highscore': 'highscore.png',
     'timerbar': 'time.png',
   };
@@ -78,7 +79,8 @@ export class AssetGenerator {
     blockPromises.push(this.loadImage('assets/blocks/block99.png'));    // index 67 (NANHEE)
 
     for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
-      blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
+      // A folder of their own: assets/blocks/block99.png is the picture of tile 67, not of tile 99
+      blockPromises.push(this.loadImage(`assets/tiles/${i}.png`));
     }
 
     // Load button images

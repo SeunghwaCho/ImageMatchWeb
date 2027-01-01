@@ -1,4 +1,6 @@
 // 특수 상황에서만 나오는 타일과 아이템 타일의 지금 동작을 고정한다. 구조를 바꾸거나 타일을 더해도 그대로여야 한다.
+import { createHash } from 'crypto';
+import { readFileSync, readdirSync } from 'fs';
 import { Board } from '../game/Board';
 import { BoardProfile, ITEM_TILES, PLAIN_TILES } from '../game/BoardProfile';
 import { Mahjong } from '../game/Mahjong';
@@ -76,6 +78,21 @@ describe('아이템 타일', () => {
   test('24번: 하나에 시간 +15', () => expect(after(24)).toEqual({ time: 52, hint: 3 }));
   test('43번: 하나에 시간 +30(최대 60)', () => expect(after(43)).toEqual({ time: 60, hint: 3 }));
   test('2번: 하나에 힌트 +1, 시간 +42(최대 60)', () => expect(after(2)).toEqual({ time: 60, hint: 5 }));
+});
+
+describe('타일 그림', () => {
+  test('1.0.0 의 그림 68장(난희는 block99.png)은 한 바이트도 바뀌지 않았다', () => {
+    const hash = createHash('sha256');
+    const names = [...Array.from({ length: 66 }, (_, i) => `block${i}`), 'hint', 'block99'];
+    for (const n of names) hash.update(readFileSync(`assets/blocks/${n}.png`));
+    expect(hash.digest('hex')).toBe('194a3ae9b32f8d963e57c5b5b22595beead4eb32d7f811820e51289cee8195ea');
+    expect(readdirSync('assets/blocks')).toHaveLength(names.length);
+  });
+
+  test('더한 타일마다 그림이 있다', () => {
+    const ids = Array.from({ length: BoardProfile.LAST_TILE - BoardProfile.ADDED_FIRST + 1 }, (_, i) => BoardProfile.ADDED_FIRST + i);
+    expect(readdirSync('assets/tiles').sort()).toEqual(ids.map(i => `${i}.png`).sort());
+  });
 });
 
 describe('타일 목록', () => {
