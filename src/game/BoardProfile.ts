@@ -23,10 +23,28 @@ export const BoardProfile = {
   LAST_TILE: 102,
 } as const;
 
-/** 지우면 시간이나 힌트를 주는 타일. */
-export const ITEM_TILES: readonly number[] = [
-  BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
-];
+/** 지우면 하나마다 시간(초)이나 힌트를 주는 타일. */
+export const TILE_GAIN: Readonly<Record<number, { time: number; hint: number }>> = {
+  [BoardProfile.MASTER_CHO]: { time: 42, hint: 1 },
+  [BoardProfile.HINT_TILE]: { time: 0, hint: 1 },
+  [BoardProfile.SMALL_TIMER]: { time: 15, hint: 0 },
+  [BoardProfile.BIG_TIMER]: { time: 30, hint: 0 },
+};
+export const ITEM_TILES: readonly number[] = Object.keys(TILE_GAIN).map(Number);
+
+/** 시간(초), 힌트, 점수의 규칙. 도움말도 여기서 읽는다. */
+export const GAME_RULES = {
+  maxTime: 60,
+  /** 남은 시간이 이보다 적을 때 시간을 받으면 얼마든 lowTimeGain 이 된다. */
+  lowTime: 20,
+  lowTimeGain: 20,
+  firstHints: 3,
+  maxHints: 9,
+  pointsPerTile: 10,
+  pointsPerSecond: 5,
+  /** 막힌 판에 타일이 이만큼 이하로 남았으면 난희 타일이 나온다. */
+  nanheeAt: 10,
+} as const;
 
 const range = (from: number, to: number): number[] => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 

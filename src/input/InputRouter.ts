@@ -80,8 +80,9 @@ export class InputRouter implements Sink {
         this.press();
         break;
       case 'pause': {
-        const { state } = this.view();
-        if (state === GameStateType.PLAY) this.act({ type: 'PAUSE' });
+        const { state, back } = this.view();
+        if (back) this.act(back);
+        else if (state === GameStateType.PLAY) this.act({ type: 'PAUSE' });
         else if (state === GameStateType.PAUSE) this.act({ type: 'RESUME' });
         break;
       }
@@ -90,6 +91,9 @@ export class InputRouter implements Sink {
         break;
       case 'mute':
         this.act({ type: 'MUTE_TOGGLE' });
+        break;
+      case 'help':
+        this.act(this.view().back ?? { type: 'HELP', to: 'open' });
         break;
       case 'notice':
         this.send({ type: 'NOTICE', text: c.text });

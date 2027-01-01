@@ -37,6 +37,8 @@ var Effects = __require('fx/Effects').Effects;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GameSession = __require('game/GameSession').GameSession;
 var GameStateType = __require('game/GameState').GameStateType;
+var HelpBook = __require('help/HelpBook').HelpBook;
+var fontOf = __require('help/HelpBook').fontOf;
 var InputRouter = __require('input/InputRouter').InputRouter;
 var GamepadDevice = __require('input/devices/gamepad').GamepadDevice;
 var KeyboardDevice = __require('input/devices/keyboard').KeyboardDevice;
@@ -67,6 +69,10 @@ class App {
         this.shownBoard = null;
         /** 짝의 연출이 끝나지 않아 시계가 기다린다. */
         this.matching = false;
+        this.help = new HelpBook((text, px, bold) => {
+            this.display.ctx.font = fontOf(px, bold);
+            return this.display.ctx.measureText(text).width;
+        });
         this.frameId = null;
         this.notice = null;
         this.noticeTimer = 0;
@@ -117,6 +123,10 @@ class App {
         this.render();
     }
     view() {
+        if (this.help.isOpen) {
+            const { width, height } = this.layout;
+            return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
+        }
         const { state, canChallenge } = this.session;
         return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
     }
@@ -126,6 +136,9 @@ class App {
         }
         else if (cmd.type === 'MUTE_TOGGLE') {
             this.sound.toggleMute();
+        }
+        else if (cmd.type === 'HELP') {
+            this.turnHelp(cmd.to);
         }
         else if (cmd.type === 'NOTICE') {
             this.showNotice(cmd.text);
@@ -137,6 +150,25 @@ class App {
             this.handleEvents(this.session.dispatch(cmd));
         }
         this.render();
+    }
+    turnHelp(to) {
+        const { width, height } = this.layout;
+        this.sound.play(to === 'close' ? 'pause' : 'click');
+        if (to === 'open') {
+            this.handleEvents(this.session.dispatch({ type: 'PAUSE' })); // the clock must not run behind the help
+            this.renderer.loadHelpArt(() => this.render());
+            this.help.open();
+        }
+        else if (to === 'close')
+            this.help.close();
+        else if (to === 'contents')
+            this.help.go(0);
+        else if (to === 'next')
+            this.help.turn(1, width, height);
+        else if (to === 'prev')
+            this.help.turn(-1, width, height);
+        else
+            this.help.go(to);
     }
     showNotice(text) {
         this.notice = text;
@@ -305,6 +337,7 @@ class App {
                 now,
                 pressed: this.input.pressedRect,
                 cursor: this.input.cursorRect,
+                help: this.help.isOpen ? this.help : null,
                 notice: this.notice,
             });
             if (moving)
@@ -782,10 +815,27 @@ const BoardProfile = {
     ADDED_FIRST: 68,
     LAST_TILE: 102,
 };
-/** 지우면 시간이나 힌트를 주는 타일. */
-const ITEM_TILES = [
-    BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
-];
+/** 지우면 하나마다 시간(초)이나 힌트를 주는 타일. */
+const TILE_GAIN = {
+    [BoardProfile.MASTER_CHO]: { time: 42, hint: 1 },
+    [BoardProfile.HINT_TILE]: { time: 0, hint: 1 },
+    [BoardProfile.SMALL_TIMER]: { time: 15, hint: 0 },
+    [BoardProfile.BIG_TIMER]: { time: 30, hint: 0 },
+};
+const ITEM_TILES = Object.keys(TILE_GAIN).map(Number);
+/** 시간(초), 힌트, 점수의 규칙. 도움말도 여기서 읽는다. */
+const GAME_RULES = {
+    maxTime: 60,
+    /** 남은 시간이 이보다 적을 때 시간을 받으면 얼마든 lowTimeGain 이 된다. */
+    lowTime: 20,
+    lowTimeGain: 20,
+    firstHints: 3,
+    maxHints: 9,
+    pointsPerTile: 10,
+    pointsPerSecond: 5,
+    /** 막힌 판에 타일이 이만큼 이하로 남았으면 난희 타일이 나온다. */
+    nanheeAt: 10,
+};
 const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 /** 아이템도 특수 그림도 아닌, 그림만 다른 타일 전부. */
 const PLAIN_TILES = [
@@ -794,7 +844,9 @@ const PLAIN_TILES = [
 ];
 //# sourceMappingURL=BoardProfile.js.map
   try { exports.BoardProfile = BoardProfile; } catch(e) {}
+  try { exports.TILE_GAIN = TILE_GAIN; } catch(e) {}
   try { exports.ITEM_TILES = ITEM_TILES; } catch(e) {}
+  try { exports.GAME_RULES = GAME_RULES; } catch(e) {}
   try { exports.range = range; } catch(e) {}
   try { exports.PLAIN_TILES = PLAIN_TILES; } catch(e) {}
 };
@@ -1129,8 +1181,10 @@ class Mahjong {
 __modules['game/Board'] = function(exports) {
 var Block = __require('game/Block').Block;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
 var ITEM_TILES = __require('game/BoardProfile').ITEM_TILES;
 var PLAIN_TILES = __require('game/BoardProfile').PLAIN_TILES;
+var TILE_GAIN = __require('game/BoardProfile').TILE_GAIN;
 class Board {
     constructor(w, h, blockKind, random = Math.random) {
         this.random = random;
@@ -1287,19 +1341,13 @@ class Board {
     processItem(block) {
         if (!this.state)
             return;
-        if (block.type === BoardProfile.SMALL_TIMER) {
-            this.state.addTick(15);
-        }
-        else if (block.type === BoardProfile.BIG_TIMER) {
-            this.state.addTick(30);
-        }
-        else if (block.type === BoardProfile.HINT_TILE) {
-            this.state.addHint(1);
-        }
-        else if (block.type === BoardProfile.MASTER_CHO) {
-            this.state.addHint(1);
-            this.state.addTick(42);
-        }
+        const gain = TILE_GAIN[block.type];
+        if (!gain)
+            return;
+        if (gain.hint > 0)
+            this.state.addHint(gain.hint);
+        if (gain.time > 0)
+            this.state.addTick(gain.time);
     }
     isClear() { return this.blockCount === 0; }
     getHint() {
@@ -1332,14 +1380,13 @@ class Board {
     shuffle() {
         const currentCount = this.blockCount;
         let maxCount = 100;
-        if (currentCount <= 10) {
+        if (currentCount <= GAME_RULES.nanheeAt) {
             this.setNanheeStage();
             return true;
         }
         while (!this.isRemovable() && maxCount > 0) {
             this.setStage(Math.floor(currentCount / 2));
-            if (currentCount > 10)
-                this.addTimeIcon();
+            this.addTimeIcon();
             maxCount--;
         }
         return maxCount > 0;
@@ -1496,6 +1543,7 @@ class Block {
 
 // --- game/GameInfo.js ---
 __modules['game/GameInfo'] = function(exports) {
+var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
 class GameInfo {
     constructor() {
         this.score = 0;
@@ -1503,12 +1551,12 @@ class GameInfo {
         this.previousScore = 0;
         this.highState = 1;
         this.stage = 0;
-        this.DEFAULT_HINT = 3;
-        this.MAX_HINT = 9;
+        this.DEFAULT_HINT = GAME_RULES.firstHints;
+        this.MAX_HINT = GAME_RULES.maxHints;
         this.MAX_SCORE = 99999999;
         this.previousHint = 0;
         this.hint = 0;
-        this.MAX_TIME = 60;
+        this.MAX_TIME = GAME_RULES.maxTime;
         this.MAX_STAGE = 1123;
         this.time = 0;
         this.score = 0;
@@ -1582,7 +1630,7 @@ class GameInfo {
     getHighScore() { return this.highScore; }
     // BUG FIX: Android version always returned 0. Now gives actual score.
     calculatorScore(removedBlockCount, time) {
-        return removedBlockCount * 10 + time * 5;
+        return removedBlockCount * GAME_RULES.pointsPerTile + time * GAME_RULES.pointsPerSecond;
     }
     revert() {
         this.score = this.previousScore;
@@ -1613,8 +1661,8 @@ class GameInfo {
     addTick(t) {
         if (t < 0)
             return false;
-        if (this.time < 20) {
-            this.time += 20;
+        if (this.time < GAME_RULES.lowTime) {
+            this.time += GAME_RULES.lowTimeGain;
             return true;
         }
         this.time += t;
@@ -1672,6 +1720,591 @@ const GameStateType = {
 };
 //# sourceMappingURL=GameState.js.map
   try { exports.GameStateType = GameStateType; } catch(e) {}
+};
+
+// --- help/HelpBook.js ---
+__modules['help/HelpBook'] = function(exports) {
+// 도움말의 배치와 그리기(mahjong 의 helpview.ts 를 본떴다).
+// 글자는 화면이 허락하는 한 크게 놓는다. 읽을 만한 크기로 다 들어가지 않으면 글자를 줄이지 않고 쪽을 몇 장면으로 나눈다.
+// 낮고 넓은 화면에서는 책을 펼친 것처럼 두 단으로 놓는다. 스크롤은 없다.
+var Board = __require('game/Board').Board;
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var BOARD_TILES = __require('help/pages').BOARD_TILES;
+var HELP_PAGES = __require('help/pages').HELP_PAGES;
+const SCALES = [2, 1.8, 1.6, 1.45, 1.3, 1.2, 1.1, 1, 0.94, 0.88, 0.82];
+/** 장면을 더 나눌 수 없을 때만 쓰는 작은 글자. */
+const LAST_RESORT = [0.75, 0.68, 0.6];
+const MOST_SCENES = 6;
+const COLUMN_GAP = 20;
+const PAPER = '#f2eee3', INK = '#20233f', CREAM = '#fff6d6', EDGE = '#1d2150', SLATE = '#2b3050';
+const fontOf = (px, bold) => `${bold ? 'bold ' : ''}${px}px sans-serif`;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/** 띄어쓰기에서 줄을 바꾼다. 한 낱말이 줄보다 길면 글자에서 끊는다. */
+function wrap(text, width, px, bold, measure) {
+    const out = [];
+    for (const para of text.split('\n')) {
+        let line = '';
+        for (let word of para.split(' ')) {
+            const joined = line ? `${line} ${word}` : word;
+            if (measure(joined, px, bold) <= width) {
+                line = joined;
+                continue;
+            }
+            if (line)
+                out.push(line);
+            while (word.length > 1 && measure(word, px, bold) > width) {
+                let n = word.length - 1;
+                while (n > 1 && measure(word.slice(0, n), px, bold) > width)
+                    n--;
+                out.push(word.slice(0, n));
+                word = word.slice(n);
+            }
+            line = word;
+        }
+        out.push(line);
+    }
+    return out;
+}
+/** 그 그림에서 누르면 사라지는 타일들. 진짜 규칙으로 센다. */
+function solve(fig) {
+    const b = new Board(fig.rows[0].length, fig.rows.length, BoardProfile.blockKind);
+    const grid = b.getBoard();
+    fig.rows.forEach((r, y) => [...r].forEach((c, x) => { grid[y][x] = BOARD_TILES[c] ?? 0; }));
+    return b.getRemovableBlocks(...fig.tap).map(({ x, y }) => ({ x, y }));
+}
+function roundRect(ctx, x, y, w, h, r) {
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+}
+function write(ctx, s, x, y, px, bold, color, align = 'left') {
+    ctx.font = fontOf(px, bold);
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(s, x, y);
+}
+class HelpBook {
+    constructor(measure, pages = HELP_PAGES) {
+        this.measure = measure;
+        this.pages = pages;
+        /** 닫혀 있으면 null, 0 은 목차, 1부터 쪽. */
+        this.page = null;
+        this.scene = 0;
+        this.fits = new Map();
+        this.cuts = new Map();
+    }
+    get isOpen() { return this.page !== null; }
+    get at() { return { page: this.page ?? 0, scene: this.scene }; }
+    open() { this.go(0); }
+    close() { this.page = null; }
+    go(page) { this.page = clamp(page, 0, this.pages.length); this.scene = 0; }
+    /** 한 장면 넘긴다. 첫 쪽의 앞은 목차다. */
+    turn(d, w, h) {
+        const page = this.page ?? 0;
+        const scenes = this.scenesOf(page, w, h).length;
+        const scene = Math.min(this.scene, scenes - 1) + d;
+        if (page > 0 && scene >= 0 && scene < scenes) {
+            this.scene = scene;
+            return;
+        }
+        if (page + d < 0 || page + d > this.pages.length)
+            return;
+        this.page = page + d;
+        this.scene = d > 0 ? 0 : Math.max(0, this.scenesOf(this.page, w, h).length - 1);
+    }
+    /** 그 크기의 화면에서 쪽(1부터)의 장면들. */
+    scenesOf(page, w, h) {
+        if (page < 1)
+            return [];
+        const { bodyW, bodyH } = this.box(w, h);
+        const key = `${page}|${bodyW}|${bodyH}`;
+        let hit = this.cuts.get(key);
+        if (!hit) {
+            hit = this.cut(this.pages[page - 1], bodyW, bodyH);
+            if (this.cuts.size > 100)
+                this.cuts.clear();
+            this.cuts.set(key, hit);
+        }
+        return hit;
+    }
+    /** 장면 하나가 놓인 모습과 쓸 수 있는 높이. */
+    fitted(scene, w, h) {
+        const { bodyW, bodyH } = this.box(w, h);
+        return { fit: this.fit(scene, bodyW, bodyH), room: bodyH };
+    }
+    buttons(w, h) {
+        if (this.page === null)
+            return [];
+        const b = this.box(w, h);
+        const bh = b.low ? 38 : 48;
+        const y = b.y + b.h - bh - (b.low ? 8 : 12);
+        const gap = 8;
+        const line = (list) => {
+            const bw = (b.bodyW - gap * (list.length - 1)) / list.length;
+            return list.map(([id, text, command, primary], i) => ({ id, text, command, primary, x: b.bodyX + i * (bw + gap), y, w: bw, h: bh }));
+        };
+        if (this.page === 0) {
+            return [
+                ...this.contents(b),
+                ...line([['help-close', '닫기', { type: 'HELP', to: 'close' }], ['help-next', '처음부터 읽기', { type: 'HELP', to: 'next' }, true]]),
+            ];
+        }
+        const last = this.page === this.pages.length && this.scene >= this.scenesOf(this.page, w, h).length - 1;
+        const close = ['help-close', '닫기', { type: 'HELP', to: 'close' }, last];
+        return line([
+            ['help-prev', '이전', { type: 'HELP', to: 'prev' }],
+            ['help-list', '목차', { type: 'HELP', to: 'contents' }],
+            ...(last ? [close] : [close, ['help-next', '다음', { type: 'HELP', to: 'next' }, true]]),
+        ]);
+    }
+    draw(ctx, w, h, art) {
+        if (this.page === null)
+            return;
+        const b = this.box(w, h);
+        ctx.save();
+        roundRect(ctx, b.x, b.y, b.w, b.h, 16);
+        ctx.fillStyle = PAPER;
+        ctx.fill();
+        ctx.strokeStyle = EDGE;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        const titleY = b.y + (b.low ? 20 : 28);
+        const page = this.page ? this.pages[this.page - 1] : null;
+        write(ctx, page ? page.title : '도움말', w / 2, titleY, b.low ? 18 : 22, true, INK, 'center');
+        if (page) {
+            const scenes = this.scenesOf(this.page, w, h);
+            const at = Math.min(this.scene, scenes.length - 1);
+            const sub = scenes.length > 1 ? `-${at + 1}` : '';
+            write(ctx, `${this.page}${sub} / ${this.pages.length}`, b.x + b.w - 16, titleY, 13, false, '#5b5f7d', 'right');
+            const fit = this.fit(scenes[at], b.bodyW, b.bodyH);
+            const top = b.bodyY + Math.max(0, (b.bodyH - fit.h) / 2.6);
+            for (const op of fit.ops)
+                op({ ctx, art }, b.bodyX, top);
+            if (fit.cols === 2) {
+                ctx.fillStyle = 'rgba(29, 33, 80, 0.15)';
+                ctx.fillRect(b.bodyX + b.bodyW / 2 - 0.5, b.bodyY, 1, b.bodyH);
+            }
+        }
+        for (const btn of this.buttons(w, h))
+            this.drawButton(ctx, btn);
+        ctx.restore();
+    }
+    // ── 창과 단추 ──
+    box(w, h) {
+        const low = h < 520;
+        const bw = Math.min(w - 12, 1000);
+        const bh = Math.min(h - 12, 1400);
+        const x = Math.round((w - bw) / 2);
+        const y = Math.round((h - bh) / 2);
+        const head = low ? 38 : 52;
+        const foot = low ? 54 : 74;
+        return { x, y, w: bw, h: bh, low, bodyX: x + 14, bodyY: y + head, bodyW: bw - 28, bodyH: bh - head - foot };
+    }
+    /** 목차의 줄들. 누를 만한 높이가 되도록 칸을 나눈다. */
+    contents(b) {
+        const n = this.pages.length;
+        let cols = 1;
+        while (b.bodyH / Math.ceil(n / cols) < 42 && cols < 3)
+            cols++;
+        const rows = Math.ceil(n / cols);
+        const step = Math.min(76, b.bodyH / rows);
+        const bw = (b.bodyW - 8 * (cols - 1)) / cols;
+        const top = b.bodyY + (b.bodyH - step * rows) / 2;
+        return this.pages.map((p, i) => ({
+            id: `help-page-${i + 1}`, text: `${i + 1}. ${p.title}`, command: { type: 'HELP', to: i + 1 },
+            x: b.bodyX + Math.floor(i / rows) * (bw + 8), y: top + (i % rows) * step, w: bw, h: step - 8,
+        }));
+    }
+    drawButton(ctx, b) {
+        const entry = b.id.startsWith('help-page');
+        roundRect(ctx, b.x, b.y, b.w, b.h, Math.min(10, b.h / 3));
+        ctx.fillStyle = b.primary ? '#2f7fd0' : entry ? '#2f6f96' : '#5a6b82';
+        ctx.fill();
+        const text = b.text ?? '';
+        let px = clamp(b.h * 0.42, 13, 22);
+        while (px > 10 && this.measure(text, px, true) > b.w - 12)
+            px--;
+        write(ctx, text, entry ? b.x + 16 : b.x + b.w / 2, b.y + b.h / 2 + 1, px, true, '#fff', entry ? 'left' : 'center');
+    }
+    // ── 배치 ──
+    /** 모든 장면이 읽을 만한 크기로 들어가는 가장 적은 수로 나눈다. 가장 높은 장면이 가장 낮아지는 자리에서 끊는다. */
+    cut(page, w, h) {
+        const readable = (p) => this.fit(p, w, h).k >= SCALES[SCALES.length - 1];
+        let out = [page];
+        const heights = page.blocks.map(b => this.parts([b], w >= 560 ? (w - COLUMN_GAP) / 2 : w, SCALES[SCALES.length - 1])[0].h + 8);
+        for (let n = 1; n <= Math.min(MOST_SCENES, page.blocks.length); n++) {
+            out = this.split(heights, n).map(([from, to]) => ({ title: page.title, blocks: page.blocks.slice(from, to) }));
+            if (out.every(readable))
+                break;
+        }
+        return out;
+    }
+    split(heights, n) {
+        const fill = (most) => {
+            const at = [0];
+            let sum = 0;
+            heights.forEach((v, i) => { if (sum && sum + v > most) {
+                at.push(i);
+                sum = 0;
+            } sum += v; });
+            return at;
+        };
+        let lo = Math.max(...heights);
+        let hi = heights.reduce((a, b) => a + b, 0);
+        while (hi - lo > 1) {
+            const mid = (lo + hi) / 2;
+            if (fill(mid).length <= n)
+                hi = mid;
+            else
+                lo = mid;
+        }
+        const at = fill(hi);
+        return at.map((from, i) => [from, at[i + 1] ?? heights.length]);
+    }
+    fit(page, w, h) {
+        const key = `${this.pages.findIndex(p => p.title === page.title)}|${page.blocks.length}|${JSON.stringify(page.blocks[0])}|${w}|${h}`;
+        const hit = this.fits.get(key);
+        if (hit)
+            return hit;
+        let out = null;
+        for (const k of [...SCALES, ...LAST_RESORT]) {
+            for (const cols of w >= 560 && page.blocks.length > 1 ? [1, 2] : [1]) {
+                const cw = cols === 1 ? Math.min(w, 430 * k + 200) : (w - COLUMN_GAP) / 2;
+                const s = this.stack(this.parts(page.blocks, cw, k), cols, cw, 9 * k);
+                if (s.h > h && k !== LAST_RESORT[LAST_RESORT.length - 1])
+                    continue;
+                const dx = cols === 1 ? (w - cw) / 2 : 0;
+                out = { h: s.h, k, cols, ops: s.ops.map((op) => (pen, x, y) => op(pen, x + dx, y)) };
+                break;
+            }
+            if (out)
+                break;
+        }
+        if (this.fits.size > 200)
+            this.fits.clear();
+        this.fits.set(key, out);
+        return out;
+    }
+    stack(parts, cols, w, gap) {
+        const tall = (list) => list.reduce((a, p) => a + p.h, 0) + gap * Math.max(0, list.length - 1);
+        const ops = [];
+        const put = (list, dx) => {
+            let y = 0;
+            for (const p of list) {
+                const at = y;
+                for (const op of p.ops)
+                    ops.push((pen, ox, oy) => op(pen, ox + dx, oy + at));
+                y += p.h + gap;
+            }
+        };
+        if (cols === 1) {
+            put(parts, 0);
+            return { ops, h: tall(parts) };
+        }
+        const height = (c) => Math.max(tall(parts.slice(0, c)), tall(parts.slice(c)));
+        let cut = 1;
+        for (let c = 2; c < parts.length; c++)
+            if (height(c) < height(cut))
+                cut = c;
+        put(parts.slice(0, cut), 0);
+        put(parts.slice(cut), w + COLUMN_GAP);
+        return { ops, h: height(cut) };
+    }
+    parts(blocks, w, k) {
+        return blocks.map(b => (b.k === 'say' ? this.talk(b.face, b.text, w, k) : b.k === 'table' ? this.table(b.rows, w, k) : this.figures(b.figs, w, k)));
+    }
+    /** 한 사람과 말풍선 하나. 지희는 왼쪽, 보희는 오른쪽. */
+    talk(face, text, w, k) {
+        const left = face.startsWith('jihee');
+        const px = 15.5 * k, lineH = 22 * k, person = 84 * k, col = person * 0.86, tail = 11 * k, padX = 13 * k, padY = 10 * k;
+        const room = w - col - tail - 4 * k;
+        const lines = wrap(text, room - padX * 2, px, false, this.measure);
+        const bw = Math.min(room, Math.max(...lines.map(l => this.measure(l, px, false))) + padX * 2 + 2);
+        const bh = lines.length * lineH + padY * 2;
+        const h = Math.max(person, bh);
+        const bx = left ? col + tail + 2 * k : w - col - tail - 2 * k - bw;
+        const by = bh < person ? (h - bh) * 0.45 : 0;
+        return { h, ops: [({ ctx, art }, ox, oy) => {
+                    const img = art.face(face);
+                    if (img) {
+                        const s = Math.min(person / img.naturalHeight, (col + 6 * k) / img.naturalWidth);
+                        const iw = img.naturalWidth * s, ih = img.naturalHeight * s;
+                        ctx.drawImage(img, ox + (left ? col / 2 : w - col / 2) - iw / 2, oy + h - ih, iw, ih);
+                    }
+                    // 꼬리는 얼굴 높이를 가리킨다
+                    const x = ox + bx, y = oy + by, r = Math.min(15 * k, bh / 2);
+                    const ty = clamp(oy + h - person * 0.62, y + r + tail * 0.5, Math.max(y + r + tail * 0.5, y + bh - r - tail * 0.2));
+                    const edge = left ? x : x + bw, tip = left ? x - tail : x + bw + tail, inner = left ? edge + 2 : edge - 2;
+                    roundRect(ctx, x, y, bw, bh, r);
+                    ctx.fillStyle = left ? CREAM : '#fff';
+                    ctx.fill();
+                    ctx.strokeStyle = EDGE;
+                    ctx.lineWidth = 2;
+                    ctx.lineJoin = 'round';
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(inner, ty - tail * 0.5);
+                    ctx.lineTo(tip, ty + tail * 0.7);
+                    ctx.lineTo(inner, ty + tail * 0.35);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.moveTo(edge, ty - tail * 0.5);
+                    ctx.lineTo(tip, ty + tail * 0.7);
+                    ctx.lineTo(edge, ty + tail * 0.35);
+                    ctx.stroke();
+                    lines.forEach((l, i) => write(ctx, l, x + padX, y + padY + (i + 0.5) * lineH, px, false, INK));
+                }] };
+    }
+    table(rows, w, k) {
+        const px = 14 * k, lineH = 19 * k, pad = 9 * k, n = rows[0].length;
+        const first = Math.min(w * 0.42, Math.max(...rows.map(r => this.measure(r[0], px, true))) + pad);
+        const rest = (w - first - pad * 2) / (n - 1);
+        const header = rows[0][0] === '';
+        let y = 0;
+        const laid = rows.map((r, i) => {
+            const cells = r.map((c, j) => wrap(c, (j ? rest : first) - pad, px, !j || (header && !i), this.measure));
+            const h = Math.max(...cells.map(c => c.length)) * lineH + 9 * k;
+            const at = y;
+            y += h;
+            return { cells, h, at, bold: header && !i };
+        });
+        return { h: y, ops: [({ ctx }, ox, oy) => {
+                    laid.forEach((r, i) => {
+                        ctx.fillStyle = i % 2 ? '#e4deca' : '#fff';
+                        ctx.fillRect(ox, oy + r.at, w, r.h);
+                        r.cells.forEach((lines, j) => lines.forEach((l, m) => write(ctx, l, ox + pad + (j ? first + (j - 1) * rest : 0), oy + r.at + r.h / 2 + (m - (lines.length - 1) / 2) * lineH, px, !j || r.bold, INK)));
+                    });
+                    ctx.strokeStyle = EDGE;
+                    ctx.lineWidth = 1.5;
+                    ctx.strokeRect(ox, oy, w, y);
+                }] };
+    }
+    /** 그림 줄: 어두운 판 위에 나란히. 폭이 모자라면 다음 줄로 넘긴다. */
+    figures(figs, w, k) {
+        const px = 13 * k, lineH = 17 * k, pad = 10 * k, gap = 14 * k;
+        const items = figs.map((f) => {
+            const cell = (f.k === 'board' ? 27 : 46) * k;
+            const fw = f.k === 'board' ? cell * f.rows[0].length : cell;
+            const fh = f.k === 'board' ? cell * f.rows.length : cell;
+            const lines = f.label.split('\n');
+            const sign = f.k === 'board' ? 20 * k : 0;
+            const wide = Math.max(fw, ...lines.map((l, i) => this.measure(l, px, true) + (i ? 0 : sign)));
+            return { f, cell, fw, fh, lines, sign, wide, h: fh + 5 * k + lines.length * lineH };
+        });
+        const lines = [[]];
+        let used = 0;
+        for (const it of items) {
+            if (used && used + gap + it.wide > w - pad * 2) {
+                lines.push([]);
+                used = 0;
+            }
+            lines[lines.length - 1].push(it);
+            used += (used ? gap : 0) + it.wide;
+        }
+        const ops = [];
+        let y = pad;
+        for (const line of lines) {
+            const total = line.reduce((a, it) => a + it.wide, 0) + gap * (line.length - 1);
+            let x = (w - total) / 2;
+            for (const it of line) {
+                const cx = x + it.wide / 2, top = y;
+                ops.push((pen, ox, oy) => {
+                    drawFig(pen, it.f, ox + cx - it.fw / 2, oy + top, it.cell);
+                    it.lines.forEach((l, i) => {
+                        const ly = oy + top + it.fh + 5 * k + (i + 0.5) * lineH;
+                        const shift = i ? 0 : it.sign / 2;
+                        write(pen.ctx, l, ox + cx + shift, ly, px, true, '#fff', 'center');
+                        if (!i && it.f.k === 'board')
+                            drawMark(pen.ctx, it.f.mark, ox + cx + shift - this.measure(l, px, true) / 2 - it.sign / 2, ly, 6.5 * k);
+                    });
+                });
+                x += it.wide + gap;
+            }
+            y += Math.max(...line.map(it => it.h)) + 8 * k;
+        }
+        const h = y - 8 * k + pad * 0.7;
+        return { h, ops: [({ ctx }, ox, oy) => {
+                    roundRect(ctx, ox, oy, w, h, 12 * k);
+                    ctx.fillStyle = SLATE;
+                    ctx.fill();
+                }, ...ops] };
+    }
+}
+function drawFig({ ctx, art }, f, x, y, cell) {
+    if (f.k === 'tile') {
+        ctx.drawImage(art.block(0), x, y, cell, cell);
+        ctx.drawImage(art.block(f.id), x, y, cell, cell);
+        return;
+    }
+    if (f.k === 'button') {
+        const img = art.button(f.id);
+        if (img)
+            ctx.drawImage(img, x, y, cell, cell);
+        return;
+    }
+    f.rows.forEach((r, j) => [...r].forEach((c, i) => {
+        ctx.drawImage(art.block(0), x + i * cell, y + j * cell, cell, cell);
+        if (BOARD_TILES[c])
+            ctx.drawImage(art.block(BOARD_TILES[c]), x + i * cell, y + j * cell, cell, cell);
+    }));
+    const mid = (v) => (v + 0.5) * cell;
+    const [tx, ty] = f.tap;
+    ctx.strokeStyle = '#7fe7ff';
+    ctx.lineWidth = Math.max(2, cell * 0.1);
+    ctx.lineCap = 'round';
+    for (const t of solve(f)) {
+        // 그림을 가리지 않게 타일의 앞에서 멈춘다
+        const dx = Math.sign(t.x - tx), dy = Math.sign(t.y - ty);
+        ctx.beginPath();
+        ctx.moveTo(x + mid(tx), y + mid(ty));
+        ctx.lineTo(x + mid(t.x - dx * 0.45), y + mid(t.y - dy * 0.45));
+        ctx.stroke();
+    }
+    // 누르는 칸
+    ctx.strokeStyle = '#ffd23c';
+    ctx.strokeRect(x + tx * cell + 1, y + ty * cell + 1, cell - 2, cell - 2);
+    ctx.beginPath();
+    ctx.arc(x + mid(tx), y + mid(ty), cell * 0.2, 0, Math.PI * 2);
+    ctx.fillStyle = '#ffd23c';
+    ctx.fill();
+}
+function drawMark(ctx, mark, x, y, r) {
+    ctx.lineWidth = r * 0.45;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (mark === 'ok') {
+        ctx.strokeStyle = '#6fe08a';
+        ctx.arc(x, y, r * 0.8, 0, Math.PI * 2);
+    }
+    else {
+        const d = r * 0.65;
+        ctx.strokeStyle = '#ff7b7b';
+        ctx.moveTo(x - d, y - d);
+        ctx.lineTo(x + d, y + d);
+        ctx.moveTo(x + d, y - d);
+        ctx.lineTo(x - d, y + d);
+    }
+    ctx.stroke();
+}
+//# sourceMappingURL=HelpBook.js.map
+  try { exports.SCALES = SCALES; } catch(e) {}
+  try { exports.LAST_RESORT = LAST_RESORT; } catch(e) {}
+  try { exports.MOST_SCENES = MOST_SCENES; } catch(e) {}
+  try { exports.COLUMN_GAP = COLUMN_GAP; } catch(e) {}
+  try { exports.PAPER = PAPER; } catch(e) {}
+  try { exports.fontOf = fontOf; } catch(e) {}
+  try { exports.clamp = clamp; } catch(e) {}
+  try { exports.wrap = wrap; } catch(e) {}
+  try { exports.solve = solve; } catch(e) {}
+  try { exports.roundRect = roundRect; } catch(e) {}
+  try { exports.write = write; } catch(e) {}
+  try { exports.HelpBook = HelpBook; } catch(e) {}
+  try { exports.drawFig = drawFig; } catch(e) {}
+  try { exports.drawMark = drawMark; } catch(e) {}
+};
+
+// --- help/pages.js ---
+__modules['help/pages'] = function(exports) {
+// ── 말풍선 도움말 ─────────────────────────────────────────────────────────
+// 처음 하는 지희가 묻고 보희가 알려 준다. 도움말은 데이터다: 쪽마다 한마디(say), 그림 줄(row), 표(table)가 차례로 있다.
+// 배치와 그리기는 HelpBook.ts 가 한다. 숫자는 게임의 상수에서 가져오고, ○/✕ 는 진짜 규칙으로 확인한다(Help.test.ts).
+var COMBO_MS = __require('fx/Combo').COMBO_MS;
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var R = __require('game/BoardProfile').GAME_RULES;
+var TILE_GAIN = __require('game/BoardProfile').TILE_GAIN;
+const FACES = [
+    'jihee_ask', 'jihee_pad', 'jihee_wow', 'jihee_good', 'bohee_book', 'bohee_tip', 'bohee_happy', 'bohee_think',
+];
+/** 작은 판에 쓰는 타일: 바나나, 수박, 고양이, 문어. */
+const BOARD_TILES = { b: 70, w: 68, c: 80, o: 90 };
+const say = (face, text) => ({ k: 'say', face, text });
+const row = (...figs) => ({ k: 'row', figs });
+const table = (...rows) => ({ k: 'table', rows });
+const board = (mark, label, tap, ...rows) => ({ k: 'board', rows, tap, mark, label });
+const tile = (id, label) => ({ k: 'tile', id, label });
+const { MASTER_CHO, HINT_TILE, SMALL_TIMER, BIG_TIMER, NANHEE } = BoardProfile;
+const gain = (id) => {
+    const { time, hint } = TILE_GAIN[id];
+    return [time ? `시간 +${time}초` : '', hint ? `힌트 +${hint}` : ''].filter(Boolean).join('\n');
+};
+const HELP_PAGES = [
+    { title: '어떤 게임이야?', blocks: [
+            say('jihee_ask', '처음 해 봐. 같은 그림 두 개를 차례로 누르면 돼?'),
+            say('bohee_tip', '아니, 그림 말고 빈칸을 눌러! 그 칸에서 위·아래·왼쪽·오른쪽으로 쭉 가다가 처음 만나는 그림끼리 같으면 사라져.'),
+            row(board('ok', '빈칸을 누르면\n바나나 둘이 사라져', [2, 1], '..w..', 'b...b', '.....', '..c..')),
+            say('jihee_wow', '아하, 두 그림 사이의 빈칸을 찾는 거구나!'),
+            say('bohee_happy', `맞아. 시간 ${R.maxTime}초 안에 판을 모두 비우면 이겨. 그러면 다음 스테이지로 가.`),
+        ] },
+    { title: '될까, 안 될까?', blocks: [
+            say('jihee_ask', '꼭 한 줄에 있어야 해?'),
+            say('bohee_tip', '아니야. 누른 칸에서 만나기만 하면 꺾여 있어도 돼. 셋이나 넷이 한꺼번에 사라지기도 해.'),
+            row(board('ok', '꺾여도 돼', [0, 2], 'b..', '...', '..b'), board('ok', '셋도 한꺼번에', [1, 2], '.b.', '...', 'b.b'), board('ok', '두 쌍도 한꺼번에', [1, 1], '.w.', 'b.b', '.w.')),
+            row(board('no', '사이에 다른\n그림이 있어', [1, 1], '...', 'bwb', '...'), board('no', '비스듬히는\n안 돼', [1, 1], 'b..', '...', '..b'), board('no', '그림을 누르면\n안 돼', [0, 1], '...', 'b.b', '...')),
+            say('bohee_book', '틀리면 시간이 1초 줄어. 급하게 아무 데나 누르지 마!'),
+        ] },
+    { title: '시간과 점수', blocks: [
+            say('jihee_ask', '시간이 자꾸 줄어들어. 어떡해?'),
+            say('bohee_tip', `맞히면 시간이 늘어. 게다가 ${R.lowTime}초도 안 남았을 때 맞히면 ${R.lowTimeGain}초나 더 줘. 끝까지 포기하지 마!`),
+            table(['맞히면', '지운 그림 하나에 1초'], [`${R.lowTime}초 미만일 때`, `맞히면 ${R.lowTimeGain}초`], ['틀리면', '1초 줄어'], ['가장 많아도', `${R.maxTime}초`]),
+            say('jihee_good', '점수는 어떻게 올라?'),
+            say('bohee_book', `지운 그림 하나에 ${R.pointsPerTile}점, 그때 남은 시간 1초에 ${R.pointsPerSecond}점이야. 시간이 많을 때 빨리 맞힐수록 점수가 커.`),
+        ] },
+    { title: '고마운 그림들', blocks: [
+            say('jihee_ask', '숫자가 적힌 그림이 있던데, 그건 뭐야?'),
+            say('bohee_happy', '지우면 선물을 주는 그림이야! 하나마다 주니까 둘을 지우면 두 번 받아.'),
+            row(tile(SMALL_TIMER, gain(SMALL_TIMER)), tile(BIG_TIMER, gain(BIG_TIMER)), tile(HINT_TILE, gain(HINT_TILE)), tile(MASTER_CHO, gain(MASTER_CHO))),
+            say('jihee_wow', '사진 한 장이 시간도 힌트도 주네!'),
+            say('bohee_think', `시간은 ${R.maxTime}초를 넘지 못해. 그러니까 시간이 줄었을 때 쓰려고 아껴 두는 것도 좋아.`),
+        ] },
+    { title: '더 지울 게 없으면', blocks: [
+            say('jihee_ask', '아무리 봐도 지울 수 있는 데가 없으면?'),
+            say('bohee_tip', '걱정 마. 정말로 막히면 게임이 알아서 판을 다시 섞어 줘.'),
+            say('bohee_happy', `그때 남은 그림이 ${R.nanheeAt}개 이하면 아주 특별한 그림 한 쌍이 나타나!`),
+            row(tile(NANHEE, '난희 그림\n막혔을 때만 나와')),
+            say('jihee_good', '판에 난희가 나오면 거의 다 온 거구나!'),
+        ] },
+    { title: '힌트', blocks: [
+            say('jihee_ask', '도저히 못 찾겠어. 도와줘!'),
+            row({ k: 'button', id: 'hint', label: '힌트 단추' }),
+            say('bohee_tip', '힌트를 누르면 노란 줄이 나와. 줄이 모이는 점선 빈칸을 누르면 돼.'),
+            say('bohee_book', `힌트는 ${R.firstHints}개로 시작하고 ${R.maxHints}개까지 모을 수 있어. 힌트 그림을 지우거나 스테이지를 깨다 보면 늘어나.`),
+            say('jihee_good', '단추 옆의 숫자가 남은 힌트구나.'),
+        ] },
+    { title: '쉬었다 하기', blocks: [
+            say('jihee_ask', '하다가 전화가 오면 어떡해?'),
+            row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
+            say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어.'),
+            table(['한 번 더', '그 스테이지를 처음부터'], ['새 게임', '1 스테이지부터'], ['도전', '가장 높이 간 스테이지부터']),
+            say('bohee_happy', `${COMBO_MS / 1000}초 안에 이어서 맞히면 콤보야! 점수는 그대로지만 소리가 점점 신나져.`),
+        ] },
+    { title: '키보드와 조이패드', blocks: [
+            say('jihee_pad', '나는 조이패드로 하고 싶어!'),
+            say('bohee_tip', '이어 놓고 아무 단추나 한 번 누르면 바로 쓸 수 있어. 키보드로도 모두 할 수 있고.'),
+            table(['', '키보드', '조이패드'], ['옮기기', '방향키 · W A S D', '십자 · 왼쪽 스틱'], ['누르기', 'Enter · Space', 'A (×)'], ['멈춤', 'Esc · P', 'B (○) · Start'], ['힌트', 'H', 'X (□)'], ['소리', 'M', 'Y (△)'], ['도움말', 'F1', 'Back (Select)']),
+        ] },
+    { title: '소리와 그림', blocks: [
+            say('jihee_ask', '소리를 끄고 싶으면?'),
+            say('bohee_tip', '판 아래의 스피커 그림을 눌러. 소리를 끄면 진동도 같이 멈춰.'),
+            say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
+            say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
+            say('bohee_happy', '우리 둘은 AI로 그렸어. 새 그림 타일과 효과음은 gamemaker라는 프로그램의 코드로 만들었고.'),
+        ] },
+];
+//# sourceMappingURL=pages.js.map
+  try { exports.FACES = FACES; } catch(e) {}
+  try { exports.BOARD_TILES = BOARD_TILES; } catch(e) {}
+  try { exports.say = say; } catch(e) {}
+  try { exports.row = row; } catch(e) {}
+  try { exports.table = table; } catch(e) {}
+  try { exports.board = board; } catch(e) {}
+  try { exports.tile = tile; } catch(e) {}
+  try { exports.gain = gain; } catch(e) {}
+  try { exports.HELP_PAGES = HELP_PAGES; } catch(e) {}
 };
 
 // --- input/InputRouter.js ---
@@ -1754,8 +2387,10 @@ class InputRouter {
                 this.press();
                 break;
             case 'pause': {
-                const { state } = this.view();
-                if (state === GameStateType.PLAY)
+                const { state, back } = this.view();
+                if (back)
+                    this.act(back);
+                else if (state === GameStateType.PLAY)
                     this.act({ type: 'PAUSE' });
                 else if (state === GameStateType.PAUSE)
                     this.act({ type: 'RESUME' });
@@ -1767,6 +2402,9 @@ class InputRouter {
                 break;
             case 'mute':
                 this.act({ type: 'MUTE_TOGGLE' });
+                break;
+            case 'help':
+                this.act(this.view().back ?? { type: 'HELP', to: 'open' });
                 break;
             case 'notice':
                 this.send({ type: 'NOTICE', text: c.text });
@@ -1845,6 +2483,7 @@ function buttonsFor(state, l, canChallenge) {
     const bs = l.blockSize;
     const big = (id, row, command) => ({ id, command, x: l.buttonX, y: l.buttonY + bs * row, w: l.buttonW, h: l.buttonH });
     const challenge = (row) => (canChallenge ? [big('challenge', row, { type: 'CHALLENGE' })] : []);
+    const help = (row) => big('help', row, { type: 'HELP', to: 'open' });
     switch (state) {
         case GameStateType.PLAY: {
             const y = l.endY + Math.floor(bs * 0.2);
@@ -1856,14 +2495,14 @@ function buttonsFor(state, l, canChallenge) {
             ];
         }
         case GameStateType.PAUSE:
-            return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7)];
+            return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7), help(canChallenge ? 10 : 7)];
         case GameStateType.END:
             // Anywhere on the screen continues
             return [{ ...big('win', 5, { type: 'WIN_CONTINUE' }), hit: { x: 0, y: 0, w: l.width, h: l.height } }];
         case GameStateType.GAMEOVER:
-            return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8)];
+            return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8), help(canChallenge ? 10 : 8)];
         default:
-            return [big('start', 2, { type: 'PLAY' })];
+            return [big('start', 2, { type: 'PLAY' }), help(5)];
     }
 }
 //# sourceMappingURL=Layout.js.map
@@ -1880,6 +2519,7 @@ var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GameStateType = __require('game/GameState').GameStateType;
 const clamp = (v, max) => Math.max(0, Math.min(max, v));
 const centerX = (r) => r.x + r.w / 2;
+const centerY = (r) => r.y + r.h / 2;
 const nearest = (list, x) => list.reduce((a, b) => (Math.abs(centerX(b) - x) < Math.abs(centerX(a) - x) ? b : a));
 class Cursor {
     constructor() {
@@ -1894,7 +2534,7 @@ class Cursor {
     }
     /** 커서가 있는 단추. 판이 없는 화면에서는 늘 하나가 골라져 있다. */
     buttonOn(v) {
-        return this.chosen(v) ?? (v.state === GameStateType.PLAY ? null : v.buttons[0] ?? null);
+        return this.chosen(v) ?? (v.state === GameStateType.PLAY ? null : v.buttons.find(b => b.primary) ?? v.buttons[0] ?? null);
     }
     rect(v) {
         if (!this.visible)
@@ -1924,9 +2564,18 @@ class Cursor {
             this.buttonId = null;
             return;
         }
-        // 판 아래의 단추는 가로로, 나머지 화면의 단추는 세로로 놓여 있다
-        const step = v.state === GameStateType.PLAY ? dx : dy;
-        this.buttonId = v.buttons[clamp(v.buttons.indexOf(at) + step, v.buttons.length - 1)].id;
+        // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 옆으로 벗어난 만큼은 더 멀게 친다
+        let best = Infinity;
+        for (const b of v.buttons) {
+            const x = centerX(b) - centerX(at);
+            const y = centerY(b) - centerY(at);
+            const along = x * dx + y * dy;
+            const far = along + 2 * Math.abs(x * dy + y * dx);
+            if (along > 1 && far < best) {
+                best = far;
+                this.buttonId = b.id;
+            }
+        }
     }
     chosen(v) {
         return v.buttons.find(b => b.id === this.buttonId) ?? null;
@@ -1935,6 +2584,7 @@ class Cursor {
 //# sourceMappingURL=Cursor.js.map
   try { exports.clamp = clamp; } catch(e) {}
   try { exports.centerX = centerX; } catch(e) {}
+  try { exports.centerY = centerY; } catch(e) {}
   try { exports.nearest = nearest; } catch(e) {}
   try { exports.Cursor = Cursor; } catch(e) {}
 };
@@ -1987,7 +2637,8 @@ class GamepadDevice {
 // --- input/PadReader.js ---
 __modules['input/PadReader'] = function(exports) {
 const BUTTONS = [
-    [0, { t: 'press' }], [1, { t: 'pause' }], [2, { t: 'hint' }], [3, { t: 'mute' }], [9, { t: 'pause' }],
+    [0, { t: 'press' }], [1, { t: 'pause' }], [2, { t: 'hint' }], [3, { t: 'mute' }],
+    [8, { t: 'help' }], [9, { t: 'pause' }],
 ];
 const DIRS = [
     ['up', 12, { t: 'move', dx: 0, dy: -1 }], ['down', 13, { t: 'move', dx: 0, dy: 1 }],
@@ -2075,6 +2726,7 @@ const KEYS = {
     KeyP: { t: 'pause' },
     KeyH: { t: 'hint' },
     KeyM: { t: 'mute' },
+    F1: { t: 'help' },
 };
 /** 글쇠 하나의 뜻. 누르고 있어 되풀이된 것은 옮기기만 받는다. 게임의 글쇠가 아니면 null. */
 function keyCommand(code, repeat) {
@@ -2332,7 +2984,8 @@ class AssetGenerator {
         blockPromises.push(this.loadImage('assets/blocks/hint.png')); // index 66
         blockPromises.push(this.loadImage('assets/blocks/block99.png')); // index 67 (NANHEE)
         for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
-            blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
+            // A folder of their own: assets/blocks/block99.png is the picture of tile 67, not of tile 99
+            blockPromises.push(this.loadImage(`assets/tiles/${i}.png`));
         }
         // Load button images
         const buttonEntries = Object.entries(AssetGenerator.BUTTON_FILE_MAP);
@@ -2655,6 +3308,7 @@ AssetGenerator.BUTTON_FILE_MAP = {
     'tryagain': 'tryagain.png',
     'hint': 'hint_button.png',
     'challenge': 'challenge.png',
+    'help': 'help.png',
     'highscore': 'highscore.png',
     'timerbar': 'time.png',
 };
@@ -2667,13 +3321,31 @@ __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var drawEffects = __require('fx/drawEffects').drawEffects;
+var FACES = __require('help/pages').FACES;
 var computeLayout = __require('ui/Layout').computeLayout;
 class Renderer {
     constructor(display, assets) {
+        this.faces = new Map();
+        this.helpArt = {
+            block: (id) => this.assets.getBlockImage(id),
+            button: (id) => this.assets.getButtonImage(id),
+            face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
+        };
         this.ctx = display.ctx;
         this.assets = assets ?? new AssetGenerator(50);
         this.layout = computeLayout(display.width, display.height);
         this.assets.updateSize(this.layout.blockSize);
+    }
+    /** 도움말을 처음 펼 때 두 사람의 그림을 읽는다. 읽는 대로 loaded 를 부른다. */
+    loadHelpArt(loaded) {
+        if (this.faces.size > 0)
+            return;
+        for (const f of FACES) {
+            const img = new Image();
+            img.onload = loaded;
+            img.src = `assets/help/${f}.webp`;
+            this.faces.set(f, img);
+        }
     }
     setAssets(assets) {
         this.assets = assets;
@@ -2690,7 +3362,10 @@ class Renderer {
         // Clear
         ctx.fillStyle = '#0f0f23';
         ctx.fillRect(0, 0, this.width, this.height);
-        switch (renderState.state) {
+        switch (renderState.help ? 0 : renderState.state) {
+            case 0:
+                renderState.help?.draw(ctx, this.width, this.height, this.helpArt);
+                break;
             case 1: // IDLE
                 this.drawIdleScreen(renderState);
                 break;
@@ -2714,7 +3389,8 @@ class Renderer {
         }
         if (renderState.cursor)
             this.drawCursor(renderState.cursor);
-        drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
+        if (!renderState.help)
+            drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
         if (renderState.notice)
             this.drawNotice(renderState.notice);
     }

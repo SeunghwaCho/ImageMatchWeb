@@ -8,6 +8,7 @@ import { Effects } from './fx/Effects';
 import { BoardProfile } from './game/BoardProfile';
 import { GameEvent, GameSession, Tile } from './game/GameSession';
 import { GameStateType, GameStateValue } from './game/GameState';
+import { HelpBook, fontOf } from './help/HelpBook';
 import { AppCommand } from './input/Command';
 import { InputRouter, InputView } from './input/InputRouter';
 import { GamepadDevice } from './input/devices/gamepad';
@@ -42,6 +43,10 @@ export class App {
   private shownBoard: number[][] | null = null;
   /** 짝의 연출이 끝나지 않아 시계가 기다린다. */
   private matching = false;
+  private help = new HelpBook((text, px, bold) => {
+    this.display.ctx.font = fontOf(px, bold);
+    return this.display.ctx.measureText(text).width;
+  });
   private display: Display;
   private layout: Layout;
   private renderer: Renderer;
@@ -98,6 +103,10 @@ export class App {
   }
 
   private view(): InputView {
+    if (this.help.isOpen) {
+      const { width, height } = this.layout;
+      return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
+    }
     const { state, canChallenge } = this.session;
     return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
   }
@@ -107,6 +116,8 @@ export class App {
       this.sound.play('cursor');
     } else if (cmd.type === 'MUTE_TOGGLE') {
       this.sound.toggleMute();
+    } else if (cmd.type === 'HELP') {
+      this.turnHelp(cmd.to);
     } else if (cmd.type === 'NOTICE') {
       this.showNotice(cmd.text);
     } else {
@@ -115,6 +126,20 @@ export class App {
       this.handleEvents(this.session.dispatch(cmd));
     }
     this.render();
+  }
+
+  private turnHelp(to: Extract<AppCommand, { type: 'HELP' }>['to']): void {
+    const { width, height } = this.layout;
+    this.sound.play(to === 'close' ? 'pause' : 'click');
+    if (to === 'open') {
+      this.handleEvents(this.session.dispatch({ type: 'PAUSE' })); // the clock must not run behind the help
+      this.renderer.loadHelpArt(() => this.render());
+      this.help.open();
+    } else if (to === 'close') this.help.close();
+    else if (to === 'contents') this.help.go(0);
+    else if (to === 'next') this.help.turn(1, width, height);
+    else if (to === 'prev') this.help.turn(-1, width, height);
+    else this.help.go(to);
   }
 
   private showNotice(text: string): void {
@@ -287,6 +312,7 @@ export class App {
         now,
         pressed: this.input.pressedRect,
         cursor: this.input.cursorRect,
+        help: this.help.isOpen ? this.help : null,
         notice: this.notice,
       });
       if (moving) this.render();

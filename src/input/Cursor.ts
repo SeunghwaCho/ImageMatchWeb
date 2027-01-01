@@ -2,15 +2,19 @@
 import { BoardProfile } from '../game/BoardProfile';
 import { GameStateType, GameStateValue } from '../game/GameState';
 import { Button, ButtonId, Layout, Point, Rect } from '../ui/Layout';
+import { AppCommand } from './Command';
 
 export interface CursorView {
   readonly state: GameStateValue;
   readonly layout: Layout;
   readonly buttons: Button[];
+  /** 판 위에 다른 것(도움말)이 펼쳐져 있으면, 되돌아가는 명령. */
+  readonly back?: AppCommand;
 }
 
 const clamp = (v: number, max: number): number => Math.max(0, Math.min(max, v));
 const centerX = (r: Rect): number => r.x + r.w / 2;
+const centerY = (r: Rect): number => r.y + r.h / 2;
 const nearest = (list: Button[], x: number): Button =>
   list.reduce((a, b) => (Math.abs(centerX(b) - x) < Math.abs(centerX(a) - x) ? b : a));
 
@@ -27,7 +31,7 @@ export class Cursor {
 
   /** 커서가 있는 단추. 판이 없는 화면에서는 늘 하나가 골라져 있다. */
   buttonOn(v: CursorView): Button | null {
-    return this.chosen(v) ?? (v.state === GameStateType.PLAY ? null : v.buttons[0] ?? null);
+    return this.chosen(v) ?? (v.state === GameStateType.PLAY ? null : v.buttons.find(b => b.primary) ?? v.buttons[0] ?? null);
   }
 
   rect(v: CursorView): Rect | null {
@@ -56,9 +60,15 @@ export class Cursor {
       this.buttonId = null;
       return;
     }
-    // 판 아래의 단추는 가로로, 나머지 화면의 단추는 세로로 놓여 있다
-    const step = v.state === GameStateType.PLAY ? dx : dy;
-    this.buttonId = v.buttons[clamp(v.buttons.indexOf(at) + step, v.buttons.length - 1)].id;
+    // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 옆으로 벗어난 만큼은 더 멀게 친다
+    let best = Infinity;
+    for (const b of v.buttons) {
+      const x = centerX(b) - centerX(at);
+      const y = centerY(b) - centerY(at);
+      const along = x * dx + y * dy;
+      const far = along + 2 * Math.abs(x * dy + y * dx);
+      if (along > 1 && far < best) { best = far; this.buttonId = b.id; }
+    }
   }
 
   private chosen(v: CursorView): Button | null {

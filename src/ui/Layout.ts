@@ -7,13 +7,18 @@ export interface Point { x: number; y: number }
 export interface Rect extends Point { w: number; h: number }
 
 export type ButtonId =
-  | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'challenge' | 'win';
+  | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'challenge' | 'win' | 'help'
+  | 'help-close' | 'help-prev' | 'help-next' | 'help-list' | `help-page-${number}`;
 
 export interface Button extends Rect {
   id: ButtonId;
   command: AppCommand;
   /** 그림보다 넓게 눌리는 단추의 누르는 자리. */
   hit?: Rect;
+  /** 그림이 없는 단추의 글. */
+  text?: string;
+  /** 커서가 처음 놓이는 단추. */
+  primary?: boolean;
 }
 
 export interface Layout {
@@ -63,6 +68,8 @@ export function buttonsFor(state: GameStateValue, l: Layout, canChallenge: boole
     ({ id, command, x: l.buttonX, y: l.buttonY + bs * row, w: l.buttonW, h: l.buttonH });
   const challenge = (row: number): Button[] => (canChallenge ? [big('challenge', row, { type: 'CHALLENGE' })] : []);
 
+  const help = (row: number): Button => big('help', row, { type: 'HELP', to: 'open' });
+
   switch (state) {
     case GameStateType.PLAY: {
       const y = l.endY + Math.floor(bs * 0.2);
@@ -74,13 +81,13 @@ export function buttonsFor(state: GameStateValue, l: Layout, canChallenge: boole
       ];
     }
     case GameStateType.PAUSE:
-      return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7)];
+      return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7), help(canChallenge ? 10 : 7)];
     case GameStateType.END:
       // Anywhere on the screen continues
       return [{ ...big('win', 5, { type: 'WIN_CONTINUE' }), hit: { x: 0, y: 0, w: l.width, h: l.height } }];
     case GameStateType.GAMEOVER:
-      return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8)];
+      return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8), help(canChallenge ? 10 : 8)];
     default:
-      return [big('start', 2, { type: 'PLAY' })];
+      return [big('start', 2, { type: 'PLAY' }), help(5)];
   }
 }

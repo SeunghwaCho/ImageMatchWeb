@@ -18,6 +18,7 @@ const KEYS: Record<string, InputCommand> = {
   KeyP: { t: 'pause' },
   KeyH: { t: 'hint' },
   KeyM: { t: 'mute' },
+  F1: { t: 'help' },
 };
 
 /** 글쇠 하나의 뜻. 누르고 있어 되풀이된 것은 옮기기만 받는다. 게임의 글쇠가 아니면 null. */

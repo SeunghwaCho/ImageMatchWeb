@@ -3,6 +3,8 @@ import { BoardProfile } from '../game/BoardProfile';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
 import { drawEffects } from '../fx/drawEffects';
+import { HelpArt, HelpBook } from '../help/HelpBook';
+import { FACES, Face } from '../help/pages';
 import { Button, Layout, Rect, computeLayout } from './Layout';
 
 export interface RenderState {
@@ -26,6 +28,8 @@ export interface RenderState {
   pressed: Rect | null;
   /** 글쇠·조이패드의 커서 자리. */
   cursor: Rect | null;
+  /** 펼친 도움말. 있으면 게임 대신 이것을 그린다. */
+  help: HelpBook | null;
   /** 잠깐 보이는 알림. */
   notice: string | null;
 }
@@ -34,12 +38,29 @@ export class Renderer {
   private ctx: CanvasRenderingContext2D;
   private assets: AssetGenerator;
   private layout: Layout;
+  private faces = new Map<Face, HTMLImageElement>();
+  private helpArt: HelpArt = {
+    block: (id) => this.assets.getBlockImage(id),
+    button: (id) => this.assets.getButtonImage(id),
+    face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
+  };
 
   constructor(display: Display, assets?: AssetGenerator) {
     this.ctx = display.ctx;
     this.assets = assets ?? new AssetGenerator(50);
     this.layout = computeLayout(display.width, display.height);
     this.assets.updateSize(this.layout.blockSize);
+  }
+
+  /** 도움말을 처음 펼 때 두 사람의 그림을 읽는다. 읽는 대로 loaded 를 부른다. */
+  loadHelpArt(loaded: () => void): void {
+    if (this.faces.size > 0) return;
+    for (const f of FACES) {
+      const img = new Image();
+      img.onload = loaded;
+      img.src = `assets/help/${f}.webp`;
+      this.faces.set(f, img);
+    }
   }
 
   setAssets(assets: AssetGenerator): void {
@@ -62,7 +83,10 @@ export class Renderer {
     ctx.fillStyle = '#0f0f23';
     ctx.fillRect(0, 0, this.width, this.height);
 
-    switch (renderState.state) {
+    switch (renderState.help ? 0 : renderState.state) {
+      case 0:
+        renderState.help?.draw(ctx, this.width, this.height, this.helpArt);
+        break;
       case 1: // IDLE
         this.drawIdleScreen(renderState);
         break;
@@ -85,7 +109,7 @@ export class Renderer {
       ctx.fillRect(x, y, w, h);
     }
     if (renderState.cursor) this.drawCursor(renderState.cursor);
-    drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
+    if (!renderState.help) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
     if (renderState.notice) this.drawNotice(renderState.notice);
   }
 

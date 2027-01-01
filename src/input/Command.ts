@@ -15,6 +15,8 @@ export type InputCommand =
   | { t: 'pause' }
   | { t: 'hint' }
   | { t: 'mute' }
+  /** 도움말을 펴거나 덮는다. */
+  | { t: 'help' }
   /** 장치가 알리는 말(조이패드가 이어졌다). */
   | { t: 'notice'; text: string };
 
@@ -26,4 +28,5 @@ export interface Device {
 }
 
 /** 입력이 앱에 시키는 일. */
-export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'; text: string } | { type: 'CURSOR_MOVED' };
+export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'; text: string } | { type: 'CURSOR_MOVED' }
+  | { type: 'HELP'; to: 'open' | 'close' | 'next' | 'prev' | 'contents' | number };

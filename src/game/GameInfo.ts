@@ -1,3 +1,5 @@
+import { GAME_RULES } from './BoardProfile';
+
 export interface IGameInfo {
   getHighStage(): number;
   setHighStage(stage: number): boolean;
@@ -31,12 +33,12 @@ export class GameInfo implements IGameInfo {
   private previousScore: number = 0;
   private highState: number = 1;
   private stage: number = 0;
-  private readonly DEFAULT_HINT = 3;
-  private readonly MAX_HINT = 9;
+  private readonly DEFAULT_HINT: number = GAME_RULES.firstHints;
+  private readonly MAX_HINT: number = GAME_RULES.maxHints;
   private readonly MAX_SCORE = 99999999;
   private previousHint: number = 0;
   private hint: number = 0;
-  private MAX_TIME = 60;
+  private MAX_TIME: number = GAME_RULES.maxTime;
   private readonly MAX_STAGE = 1123;
   private time: number = 0;
 
@@ -120,7 +122,7 @@ export class GameInfo implements IGameInfo {
 
   // BUG FIX: Android version always returned 0. Now gives actual score.
   calculatorScore(removedBlockCount: number, time: number): number {
-    return removedBlockCount * 10 + time * 5;
+    return removedBlockCount * GAME_RULES.pointsPerTile + time * GAME_RULES.pointsPerSecond;
   }
 
   revert(): void {
@@ -157,8 +159,8 @@ export class GameInfo implements IGameInfo {
 
   addTick(t: number): boolean {
     if (t < 0) return false;
-    if (this.time < 20) {
-      this.time += 20;
+    if (this.time < GAME_RULES.lowTime) {
+      this.time += GAME_RULES.lowTimeGain;
       return true;
     }
     this.time += t;

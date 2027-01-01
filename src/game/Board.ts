@@ -1,5 +1,5 @@
 import { Block } from './Block';
-import { BoardProfile, ITEM_TILES, PLAIN_TILES } from './BoardProfile';
+import { BoardProfile, GAME_RULES, ITEM_TILES, PLAIN_TILES, TILE_GAIN } from './BoardProfile';
 
 export interface IBoard {
   getBoard(): number[][];
@@ -205,16 +205,10 @@ export class Board implements IBoard {
 
   private processItem(block: Block): void {
     if (!this.state) return;
-    if (block.type === BoardProfile.SMALL_TIMER) {
-      this.state.addTick(15);
-    } else if (block.type === BoardProfile.BIG_TIMER) {
-      this.state.addTick(30);
-    } else if (block.type === BoardProfile.HINT_TILE) {
-      this.state.addHint(1);
-    } else if (block.type === BoardProfile.MASTER_CHO) {
-      this.state.addHint(1);
-      this.state.addTick(42);
-    }
+    const gain = TILE_GAIN[block.type];
+    if (!gain) return;
+    if (gain.hint > 0) this.state.addHint(gain.hint);
+    if (gain.time > 0) this.state.addTick(gain.time);
   }
 
   isClear(): boolean { return this.blockCount === 0; }
@@ -253,14 +247,14 @@ export class Board implements IBoard {
     const currentCount = this.blockCount;
     let maxCount = 100;
 
-    if (currentCount <= 10) {
+    if (currentCount <= GAME_RULES.nanheeAt) {
       this.setNanheeStage();
       return true;
     }
 
     while (!this.isRemovable() && maxCount > 0) {
       this.setStage(Math.floor(currentCount / 2));
-      if (currentCount > 10) this.addTimeIcon();
+      this.addTimeIcon();
       maxCount--;
     }
 

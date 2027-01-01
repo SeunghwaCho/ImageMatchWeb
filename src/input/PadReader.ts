@@ -1,12 +1,13 @@
 // 조이패드의 단추와 스틱 → 명령. 화면도 브라우저도 모르는 순수 모듈(mahjong 의 pad.ts 를 옮겼다).
 // 번호는 브라우저의 "standard" 배치다:
-//   0 A/× 누르기   1 B/○ 일시정지   2 X/□ 힌트   3 Y/△ 음소거   9 Start 일시정지   12~15 십자   축 0, 1 왼쪽 스틱
+//   0 A/× 누르기   1 B/○ 일시정지   2 X/□ 힌트   3 Y/△ 음소거   8 Back 도움말   9 Start 일시정지   12~15 십자   축 0, 1 왼쪽 스틱
 import { InputCommand } from './Command';
 
 export interface PadSnapshot { buttons: boolean[]; axes: number[] }
 
 const BUTTONS: [number, InputCommand][] = [
-  [0, { t: 'press' }], [1, { t: 'pause' }], [2, { t: 'hint' }], [3, { t: 'mute' }], [9, { t: 'pause' }],
+  [0, { t: 'press' }], [1, { t: 'pause' }], [2, { t: 'hint' }], [3, { t: 'mute' }],
+  [8, { t: 'help' }], [9, { t: 'pause' }],
 ];
 type Dir = 'up' | 'down' | 'left' | 'right';
 const DIRS: [Dir, number, InputCommand][] = [
