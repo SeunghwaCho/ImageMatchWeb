@@ -1,6 +1,8 @@
 import { GameStateType, GameStateValue } from '../game/GameState';
 import { AppCommand } from '../input/Command';
 import { InputRouter } from '../input/InputRouter';
+import { PadReader, PadSnapshot, REPEAT_EVERY, REPEAT_FIRST, isStandardPad } from '../input/PadReader';
+import { keyCommand } from '../input/devices/keyboard';
 import { buttonsFor, cellAt, computeLayout } from '../ui/Layout';
 
 const SIZES: [string, number, number][] = [
@@ -87,5 +89,120 @@ describe('InputRouter', () => {
     router.blocked = true;
     tap(x, y);
     expect(sent).toEqual([]);
+  });
+
+  const move = (dx: number, dy: number, n = 1): void => { for (let i = 0; i < n; i++) router.emit({ t: 'move', dx, dy }); };
+
+  test('커서: 첫 움직임은 보여 주기만 하고, 그다음부터 옮긴다', () => {
+    expect(router.cursorRect).toBeNull();
+    move(1, 0);
+    const first = router.cursorRect!;
+    move(1, 0);
+    expect(router.cursorRect!.x).toBe(first.x + layout.blockSize);
+    router.emit({ t: 'press' });
+    expect(sent).toEqual([{ type: 'REMOVE', x: 4, y: 5 }]);
+  });
+
+  test('커서가 안 보일 때 누르면 커서만 나온다(시간을 잃지 않는다)', () => {
+    router.emit({ t: 'press' });
+    expect(sent).toEqual([]);
+    expect(router.cursorRect).not.toBeNull();
+  });
+
+  test('커서는 판 밖으로 나가지 않고, 맨 아래에서 단추로 내려갔다 돌아온다', () => {
+    move(-1, 0, 20); move(0, -1, 20);
+    expect(router.cursorRect).toMatchObject({ x: layout.startX, y: layout.startY });
+    move(1, 0, 20); move(0, 1, 12);
+    router.emit({ t: 'press' });
+    move(-1, 0);
+    router.emit({ t: 'press' });
+    move(0, -1);
+    router.emit({ t: 'press' });
+    expect(sent).toEqual([{ type: 'PAUSE' }, { type: 'HINT' }, { type: 'REMOVE', x: 5, y: 11 }]);
+  });
+
+  test.each([
+    ['시작', GameStateType.IDLE, 'PLAY'], ['일시정지', GameStateType.PAUSE, 'RESUME'],
+    ['이김', GameStateType.END, 'WIN_CONTINUE'], ['게임 오버', GameStateType.GAMEOVER, 'TRY_AGAIN'],
+  ])('%s 화면에서 그냥 누르면 앞으로 가는 단추다', (_n, st, type) => {
+    state = st as GameStateValue;
+    router.emit({ t: 'press' });
+    expect(sent).toEqual([{ type }]);
+  });
+
+  test('모든 화면의 모든 단추에 글쇠만으로 갈 수 있다', () => {
+    for (const st of STATES) {
+      state = st;
+      const all = buttonsFor(st, layout, true).map(b => b.command.type);
+      sent = [];
+      move(0, 1, 30);
+      if (st === GameStateType.PLAY) move(-1, 0, 5); else move(0, -1, 5);
+      for (let i = 0; i < all.length; i++) {
+        router.emit({ t: 'press' });
+        if (st === GameStateType.PLAY) move(1, 0); else move(0, 1);
+      }
+      expect(sent.map(c => c.type)).toEqual(all);
+    }
+  });
+
+  test('화면을 누르면 커서가 사라진다', () => {
+    move(1, 0);
+    router.emit({ t: 'down', x: 1, y: 1 });
+    expect(router.cursorRect).toBeNull();
+  });
+
+  test('연출 중에는 커서만 움직인다', () => {
+    move(1, 0);
+    const from = router.cursorRect!.x;
+    router.blocked = true;
+    move(1, 0);
+    router.emit({ t: 'press' }); router.emit({ t: 'pause' }); router.emit({ t: 'hint' });
+    expect(router.cursorRect!.x).toBe(from + layout.blockSize);
+    expect(sent).toEqual([]);
+  });
+
+  test('일시정지 글쇠는 오가고, 다른 화면에서는 아무 일도 없다', () => {
+    router.emit({ t: 'pause' });
+    state = GameStateType.PAUSE; router.emit({ t: 'pause' }); router.emit({ t: 'hint' });
+    state = GameStateType.GAMEOVER; router.emit({ t: 'pause' });
+    expect(sent).toEqual([{ type: 'PAUSE' }, { type: 'RESUME' }]);
+  });
+});
+
+test('글쇠: 누르고 있으면 옮기기만 되풀이된다', () => {
+  expect(keyCommand('ArrowLeft', true)).toEqual({ t: 'move', dx: -1, dy: 0 });
+  expect(keyCommand('Space', false)).toEqual({ t: 'press' });
+  expect(keyCommand('Space', true)).toBeNull();
+  expect(keyCommand('KeyQ', false)).toBeNull();
+});
+
+describe('PadReader', () => {
+  const snap = (on: number[] = [], axes = [0, 0]): PadSnapshot =>
+    ({ buttons: Array.from({ length: 17 }, (_, i) => on.includes(i)), axes });
+  const RIGHT = { t: 'move', dx: 1, dy: 0 };
+
+  test('단추는 눌린 순간 한 번만', () => {
+    const r = new PadReader(snap(), 0);
+    expect(r.read(snap([0]), 10)).toEqual([{ t: 'press' }]);
+    expect(r.read(snap([0]), 2000)).toEqual([]);
+    expect(r.read(snap([1, 2]), 2010)).toEqual([{ t: 'pause' }, { t: 'hint' }]);
+  });
+  test('패드를 깨운 단추는 입력이 아니다', () => {
+    expect(new PadReader(snap([0]), 0).read(snap([0]), 10)).toEqual([]);
+  });
+  test('방향은 누르고 있으면 되풀이되고, 스틱도 같다', () => {
+    for (const held of [snap([15]), snap([], [0.9, 0.2])]) {
+      const r = new PadReader(snap(), 0);
+      expect(r.read(held, 0)).toEqual([RIGHT]);
+      expect(r.read(held, REPEAT_FIRST - 1)).toEqual([]);
+      expect(r.read(held, REPEAT_FIRST)).toEqual([RIGHT]);
+      expect(r.read(held, REPEAT_FIRST + REPEAT_EVERY)).toEqual([RIGHT]);
+      expect(r.read(snap(), REPEAT_FIRST + REPEAT_EVERY + 1)).toEqual([]);
+    }
+  });
+  test('스틱이 살짝 흔들리는 것은 무시하고, 표준 배치만 읽는다', () => {
+    expect(new PadReader(snap(), 0).read(snap([], [0.3, -0.4]), 10)).toEqual([]);
+    expect(isStandardPad('standard')).toBe(true);
+    expect(isStandardPad('')).toBe(false);
   });
 });

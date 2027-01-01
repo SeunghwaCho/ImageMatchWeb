@@ -6,7 +6,17 @@ export type InputCommand =
   // 가리키는 장치
   | { t: 'down'; x: number; y: number }
   | { t: 'up'; x: number; y: number }
-  | { t: 'cancel' };
+  | { t: 'cancel' }
+  // 커서를 옮기는 장치
+  | { t: 'move'; dx: number; dy: number }
+  /** 커서가 있는 것을 누른다. */
+  | { t: 'press' }
+  /** 일시정지하거나 이어 한다. */
+  | { t: 'pause' }
+  | { t: 'hint' }
+  | { t: 'mute' }
+  /** 장치가 알리는 말(조이패드가 이어졌다). */
+  | { t: 'notice'; text: string };
 
 export interface Sink { emit(command: InputCommand): void }
 
@@ -16,4 +26,4 @@ export interface Device {
 }
 
 /** 입력이 앱에 시키는 일. */
-export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' };
+export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'; text: string };

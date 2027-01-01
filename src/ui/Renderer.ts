@@ -1,7 +1,7 @@
 import { AssetGenerator } from './AssetGenerator';
 import { BoardProfile } from '../game/BoardProfile';
 import { Display } from '../display/Display';
-import { Button, Layout, computeLayout } from './Layout';
+import { Button, Layout, Rect, computeLayout } from './Layout';
 
 export interface MatchAnimationData {
   clickX: number;
@@ -25,6 +25,10 @@ export interface RenderState {
   matchAnimation: MatchAnimationData | null;
   muted: boolean;
   buttons: Button[];
+  /** 글쇠·조이패드의 커서 자리. */
+  cursor: Rect | null;
+  /** 잠깐 보이는 알림. */
+  notice: string | null;
 }
 
 export class Renderer {
@@ -76,6 +80,8 @@ export class Renderer {
         this.drawGameoverScreen(renderState);
         break;
     }
+    if (renderState.cursor) this.drawCursor(renderState.cursor);
+    if (renderState.notice) this.drawNotice(renderState.notice);
   }
 
   private drawBoard(renderState: RenderState): void {
@@ -580,6 +586,41 @@ export class Renderer {
     );
 
     rs.buttons.forEach(b => this.drawButton(b));
+  }
+
+  private drawCursor(r: Rect): void {
+    const ctx = this.ctx;
+    const w = Math.max(3, this.layout.blockSize * 0.08);
+    ctx.save();
+    ctx.lineJoin = 'round';
+    // A dark rim keeps the gold visible on light tiles and yellow buttons
+    ctx.strokeStyle = '#1a1a2e';
+    ctx.lineWidth = w * 2;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = '#FFD700';
+    ctx.lineWidth = w;
+    ctx.strokeRect(r.x, r.y, r.w, r.h);
+    ctx.restore();
+  }
+
+  private drawNotice(text: string): void {
+    const ctx = this.ctx;
+    const size = Math.max(13, Math.min(22, this.width / 28));
+    ctx.save();
+    ctx.font = `bold ${size}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const w = Math.min(this.width - 16, ctx.measureText(text).width + size * 2);
+    const h = size * 2.2;
+    const y = this.height - h * 0.75; // below the buttons of every screen
+    ctx.fillStyle = 'rgba(15, 15, 35, 0.92)';
+    ctx.fillRect((this.width - w) / 2, y - h / 2, w, h);
+    ctx.strokeStyle = '#FFD700';
+    ctx.lineWidth = 2;
+    ctx.strokeRect((this.width - w) / 2, y - h / 2, w, h);
+    ctx.fillStyle = '#FFF';
+    ctx.fillText(text, this.width / 2, y, w - size);
+    ctx.restore();
   }
 
   private drawButton(b: Button): void {

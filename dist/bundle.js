@@ -36,6 +36,8 @@ var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GameSession = __require('game/GameSession').GameSession;
 var GameStateType = __require('game/GameState').GameStateType;
 var InputRouter = __require('input/InputRouter').InputRouter;
+var GamepadDevice = __require('input/devices/gamepad').GamepadDevice;
+var KeyboardDevice = __require('input/devices/keyboard').KeyboardDevice;
 var PointerDevice = __require('input/devices/pointer').PointerDevice;
 var GameStorage = __require('storage/GameStorage').GameStorage;
 var SaveKeeper = __require('storage/SaveKeeper').SaveKeeper;
@@ -43,6 +45,7 @@ var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
 var Renderer = __require('ui/Renderer').Renderer;
+const NOTICE_MS = 2200;
 class App {
     constructor(canvas) {
         this.session = new GameSession();
@@ -51,12 +54,14 @@ class App {
         this.timer = new SecondTimer(() => this.onSecond());
         this.matchAnimation = new MatchAnimation();
         this.frameId = null;
+        this.notice = null;
+        this.noticeTimer = 0;
         this.display = new CanvasDisplay(canvas);
         this.layout = computeLayout(this.display.width, this.display.height);
         this.renderer = new Renderer(this.display);
-        this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c));
+        this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
         this.input.blocked = true; // until the saved game is restored
-        this.input.listen(new PointerDevice(this.display));
+        this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
         this.watchPage();
         this.init();
     }
@@ -104,12 +109,23 @@ class App {
         if (cmd.type === 'MUTE_TOGGLE') {
             this.sound.toggleMute();
         }
+        else if (cmd.type === 'NOTICE') {
+            this.showNotice(cmd.text);
+        }
         else {
             if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT')
                 this.sound.playClick();
             this.handleEvents(this.session.dispatch(cmd));
         }
         this.render();
+    }
+    showNotice(text) {
+        this.notice = text;
+        clearTimeout(this.noticeTimer);
+        this.noticeTimer = window.setTimeout(() => {
+            this.notice = null;
+            this.render();
+        }, NOTICE_MS);
     }
     onSecond() {
         if (this.matchAnimation.running)
@@ -176,6 +192,8 @@ class App {
                 matchAnimation: this.matchAnimation.data,
                 muted: this.sound.muted,
                 buttons,
+                cursor: this.input.cursorRect,
+                notice: this.notice,
             });
         });
     }
@@ -189,6 +207,7 @@ class App {
     }
 }
 //# sourceMappingURL=App.js.map
+  try { exports.NOTICE_MS = NOTICE_MS; } catch(e) {}
   try { exports.App = App; } catch(e) {}
 };
 
@@ -1232,24 +1251,34 @@ __modules['input/InputRouter'] = function(exports) {
 var GameStateType = __require('game/GameState').GameStateType;
 var cellAt = __require('ui/Layout').cellAt;
 var contains = __require('ui/Layout').contains;
+var Cursor = __require('input/Cursor').Cursor;
 /** 누른 채 이만큼(칸의 배수) 넘게 움직이면 누르기가 아니다. */
 const TAP_SLOP = 0.6;
 class InputRouter {
-    constructor(view, send) {
+    /** changed: 커서가 달라져 다시 그려야 할 때 부른다. */
+    constructor(view, send, changed = () => undefined) {
         this.view = view;
         this.send = send;
-        /** 연출이나 불러오기 동안 입력을 받지 않는다. */
+        this.changed = changed;
+        /** 연출이나 불러오기 동안 게임에 보내지 않는다. 커서는 움직인다. */
         this.blocked = false;
         this.pressed = null;
+        this.cursor = new Cursor();
     }
     listen(...devices) {
         for (const d of devices)
             d.bind(this);
     }
+    /** 커서 테두리를 그릴 자리. 보이지 않을 때는 null. */
+    get cursorRect() { return this.cursor.rect(this.view()); }
     emit(c) {
         switch (c.t) {
             case 'down':
                 this.pressed = { x: c.x, y: c.y };
+                if (this.cursor.visible) {
+                    this.cursor.visible = false;
+                    this.changed();
+                }
                 break;
             case 'cancel':
                 this.pressed = null;
@@ -1257,24 +1286,73 @@ class InputRouter {
             case 'up': {
                 const from = this.pressed;
                 this.pressed = null;
-                if (!from || this.blocked)
+                if (!from)
                     return;
                 const view = this.view();
                 if (Math.hypot(c.x - from.x, c.y - from.y) <= view.layout.blockSize * TAP_SLOP)
                     this.tap(from, view);
                 break;
             }
+            case 'move':
+                // 처음에는 어디 있는지만 보여 준다
+                if (this.cursor.visible)
+                    this.cursor.move(this.view(), c.dx, c.dy);
+                this.cursor.visible = true;
+                this.changed();
+                break;
+            case 'press':
+                this.press();
+                break;
+            case 'pause': {
+                const { state } = this.view();
+                if (state === GameStateType.PLAY)
+                    this.act({ type: 'PAUSE' });
+                else if (state === GameStateType.PAUSE)
+                    this.act({ type: 'RESUME' });
+                break;
+            }
+            case 'hint':
+                if (this.view().state === GameStateType.PLAY)
+                    this.act({ type: 'HINT' });
+                break;
+            case 'mute':
+                this.act({ type: 'MUTE_TOGGLE' });
+                break;
+            case 'notice':
+                this.send({ type: 'NOTICE', text: c.text });
+                break;
+        }
+    }
+    act(c) {
+        if (!this.blocked)
+            this.send(c);
+    }
+    press() {
+        const view = this.view();
+        const cell = this.cursor.cellOn(view);
+        if (cell && !this.cursor.visible) {
+            // 보이지 않는 칸을 눌러 시간을 잃지 않게 한다
+            this.cursor.visible = true;
+            this.changed();
+            return;
+        }
+        if (cell)
+            this.act({ type: 'REMOVE', ...cell });
+        else {
+            const button = this.cursor.buttonOn(view);
+            if (button)
+                this.act(button.command);
         }
     }
     tap(p, view) {
         const cell = view.state === GameStateType.PLAY ? cellAt(view.layout, p) : null;
         if (cell) {
-            this.send({ type: 'REMOVE', ...cell });
+            this.act({ type: 'REMOVE', ...cell });
             return;
         }
         const button = view.buttons.find(b => contains(b.hit ?? b, p));
         if (button)
-            this.send(button.command);
+            this.act(button.command);
     }
 }
 //# sourceMappingURL=InputRouter.js.map
@@ -1341,6 +1419,232 @@ function buttonsFor(state, l, canChallenge) {
   try { exports.contains = contains; } catch(e) {}
   try { exports.cellAt = cellAt; } catch(e) {}
   try { exports.buttonsFor = buttonsFor; } catch(e) {}
+};
+
+// --- input/Cursor.js ---
+__modules['input/Cursor'] = function(exports) {
+// 글쇠와 조이패드의 커서. 판에서는 칸 사이를, 나머지 화면에서는 단추 사이를 옮겨 다닌다.
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GameStateType = __require('game/GameState').GameStateType;
+const clamp = (v, max) => Math.max(0, Math.min(max, v));
+const centerX = (r) => r.x + r.w / 2;
+const nearest = (list, x) => list.reduce((a, b) => (Math.abs(centerX(b) - x) < Math.abs(centerX(a) - x) ? b : a));
+class Cursor {
+    constructor() {
+        /** 글쇠나 조이패드를 쓰는 동안에만 보인다. */
+        this.visible = false;
+        this.cell = { x: 3, y: 5 };
+        this.buttonId = null;
+    }
+    /** 커서가 있는 칸. 단추 위에 있거나 판이 없으면 null. */
+    cellOn(v) {
+        return v.state === GameStateType.PLAY && !this.chosen(v) ? { ...this.cell } : null;
+    }
+    /** 커서가 있는 단추. 판이 없는 화면에서는 늘 하나가 골라져 있다. */
+    buttonOn(v) {
+        return this.chosen(v) ?? (v.state === GameStateType.PLAY ? null : v.buttons[0] ?? null);
+    }
+    rect(v) {
+        if (!this.visible)
+            return null;
+        const cell = this.cellOn(v);
+        if (!cell)
+            return this.buttonOn(v);
+        const { startX, startY, blockSize: bs } = v.layout;
+        return { x: startX + cell.x * bs, y: startY + cell.y * bs, w: bs, h: bs };
+    }
+    move(v, dx, dy) {
+        const cell = this.cellOn(v);
+        if (cell) {
+            if (dy > 0 && cell.y === BoardProfile.boardHeight - 1) {
+                this.buttonId = nearest(v.buttons, v.layout.startX + (cell.x + 0.5) * v.layout.blockSize).id;
+                return;
+            }
+            this.cell = { x: clamp(cell.x + dx, BoardProfile.boardWidth - 1), y: clamp(cell.y + dy, BoardProfile.boardHeight - 1) };
+            return;
+        }
+        const at = this.buttonOn(v);
+        if (!at)
+            return;
+        if (v.state === GameStateType.PLAY && dy < 0) {
+            const x = Math.floor((centerX(at) - v.layout.startX) / v.layout.blockSize);
+            this.cell = { x: clamp(x, BoardProfile.boardWidth - 1), y: BoardProfile.boardHeight - 1 };
+            this.buttonId = null;
+            return;
+        }
+        // 판 아래의 단추는 가로로, 나머지 화면의 단추는 세로로 놓여 있다
+        const step = v.state === GameStateType.PLAY ? dx : dy;
+        this.buttonId = v.buttons[clamp(v.buttons.indexOf(at) + step, v.buttons.length - 1)].id;
+    }
+    chosen(v) {
+        return v.buttons.find(b => b.id === this.buttonId) ?? null;
+    }
+}
+//# sourceMappingURL=Cursor.js.map
+  try { exports.clamp = clamp; } catch(e) {}
+  try { exports.centerX = centerX; } catch(e) {}
+  try { exports.nearest = nearest; } catch(e) {}
+  try { exports.Cursor = Cursor; } catch(e) {}
+};
+
+// --- input/devices/gamepad.js ---
+__modules['input/devices/gamepad'] = function(exports) {
+var PadReader = __require('input/PadReader').PadReader;
+var isStandardPad = __require('input/PadReader').isStandardPad;
+const snapshot = (p) => ({ buttons: p.buttons.map(b => b.pressed), axes: [...p.axes] });
+class GamepadDevice {
+    constructor() {
+        this.readers = new Map();
+        this.polling = false;
+    }
+    bind(sink) {
+        window.addEventListener('gamepadconnected', ({ gamepad }) => {
+            if (!isStandardPad(gamepad.mapping)) {
+                sink.emit({ t: 'notice', text: '단추 배치가 표준이 아닌 조이패드라 쓸 수 없습니다' });
+                return;
+            }
+            this.readers.set(gamepad.index, new PadReader(snapshot(gamepad), performance.now()));
+            sink.emit({ t: 'notice', text: '조이패드가 연결되었습니다' });
+            if (!this.polling)
+                this.poll(sink);
+        });
+        window.addEventListener('gamepaddisconnected', ({ gamepad }) => {
+            if (this.readers.delete(gamepad.index))
+                sink.emit({ t: 'notice', text: '조이패드 연결이 끊어졌습니다' });
+        });
+    }
+    poll(sink) {
+        this.polling = this.readers.size > 0;
+        if (!this.polling)
+            return;
+        const now = performance.now();
+        for (const p of navigator.getGamepads()) {
+            const reader = p && this.readers.get(p.index);
+            if (p && reader)
+                for (const c of reader.read(snapshot(p), now))
+                    sink.emit(c);
+        }
+        requestAnimationFrame(() => this.poll(sink));
+    }
+}
+//# sourceMappingURL=gamepad.js.map
+  try { exports.snapshot = snapshot; } catch(e) {}
+  try { exports.GamepadDevice = GamepadDevice; } catch(e) {}
+};
+
+// --- input/PadReader.js ---
+__modules['input/PadReader'] = function(exports) {
+const BUTTONS = [
+    [0, { t: 'press' }], [1, { t: 'pause' }], [2, { t: 'hint' }], [3, { t: 'mute' }], [9, { t: 'pause' }],
+];
+const DIRS = [
+    ['up', 12, { t: 'move', dx: 0, dy: -1 }], ['down', 13, { t: 'move', dx: 0, dy: 1 }],
+    ['left', 14, { t: 'move', dx: -1, dy: 0 }], ['right', 15, { t: 'move', dx: 1, dy: 0 }],
+];
+/** 다른 배치의 패드는 단추 번호의 뜻이 달라 읽지 않는다. */
+const isStandardPad = (mapping) => mapping === 'standard';
+const STICK_DEAD = 0.5;
+/** 누르고 있을 때 처음 되풀이까지, 그 뒤의 간격(ms). */
+const REPEAT_FIRST = 300;
+const REPEAT_EVERY = 90;
+function heldDirs(s) {
+    const held = new Set();
+    for (const [dir, button] of DIRS)
+        if (s.buttons[button])
+            held.add(dir);
+    const x = s.axes[0] || 0;
+    const y = s.axes[1] || 0;
+    // 비스듬히 기울이면 더 센 쪽 하나로만 간다
+    if (Math.max(Math.abs(x), Math.abs(y)) >= STICK_DEAD) {
+        if (Math.abs(x) >= Math.abs(y))
+            held.add(x < 0 ? 'left' : 'right');
+        else
+            held.add(y < 0 ? 'up' : 'down');
+    }
+    return held;
+}
+/** 이어지는 스냅숏을 명령으로 바꾼다: 단추는 눌린 순간에, 방향은 누르고 있으면 되풀이해서. */
+class PadReader {
+    /** 처음 본 패드의 지금 상태를 이미 눌려 있던 것으로 친다: 패드를 깨운 단추는 게임의 입력이 아니다. */
+    constructor(first, now) {
+        this.prev = [];
+        this.next = new Map();
+        this.prev = first.buttons.slice();
+        for (const d of heldDirs(first))
+            this.next.set(d, now + REPEAT_FIRST);
+    }
+    read(s, now) {
+        const out = [];
+        for (const [i, c] of BUTTONS)
+            if (s.buttons[i] && !this.prev[i])
+                out.push(c);
+        this.prev = s.buttons.slice();
+        const held = heldDirs(s);
+        for (const [dir, , c] of DIRS) {
+            const due = this.next.get(dir);
+            if (!held.has(dir)) {
+                this.next.delete(dir);
+            }
+            else if (due === undefined || now >= due) {
+                this.next.set(dir, now + (due === undefined ? REPEAT_FIRST : REPEAT_EVERY));
+                out.push(c);
+            }
+        }
+        return out;
+    }
+}
+//# sourceMappingURL=PadReader.js.map
+  try { exports.BUTTONS = BUTTONS; } catch(e) {}
+  try { exports.DIRS = DIRS; } catch(e) {}
+  try { exports.isStandardPad = isStandardPad; } catch(e) {}
+  try { exports.STICK_DEAD = STICK_DEAD; } catch(e) {}
+  try { exports.REPEAT_FIRST = REPEAT_FIRST; } catch(e) {}
+  try { exports.REPEAT_EVERY = REPEAT_EVERY; } catch(e) {}
+  try { exports.heldDirs = heldDirs; } catch(e) {}
+  try { exports.PadReader = PadReader; } catch(e) {}
+};
+
+// --- input/devices/keyboard.js ---
+__modules['input/devices/keyboard'] = function(exports) {
+/** 글쇠의 자리(e.code)로 읽는다: 한글 자판이어도 된다. */
+const KEYS = {
+    ArrowUp: { t: 'move', dx: 0, dy: -1 },
+    ArrowDown: { t: 'move', dx: 0, dy: 1 },
+    ArrowLeft: { t: 'move', dx: -1, dy: 0 },
+    ArrowRight: { t: 'move', dx: 1, dy: 0 },
+    KeyW: { t: 'move', dx: 0, dy: -1 },
+    KeyS: { t: 'move', dx: 0, dy: 1 },
+    KeyA: { t: 'move', dx: -1, dy: 0 },
+    KeyD: { t: 'move', dx: 1, dy: 0 },
+    Enter: { t: 'press' },
+    NumpadEnter: { t: 'press' },
+    Space: { t: 'press' },
+    Escape: { t: 'pause' },
+    KeyP: { t: 'pause' },
+    KeyH: { t: 'hint' },
+    KeyM: { t: 'mute' },
+};
+/** 글쇠 하나의 뜻. 누르고 있어 되풀이된 것은 옮기기만 받는다. 게임의 글쇠가 아니면 null. */
+function keyCommand(code, repeat) {
+    const c = KEYS[code] ?? null;
+    return c && repeat && c.t !== 'move' ? null : c;
+}
+class KeyboardDevice {
+    bind(sink) {
+        window.addEventListener('keydown', (e) => {
+            if (e.ctrlKey || e.altKey || e.metaKey || !(e.code in KEYS))
+                return;
+            e.preventDefault();
+            const c = keyCommand(e.code, e.repeat);
+            if (c)
+                sink.emit(c);
+        });
+    }
+}
+//# sourceMappingURL=keyboard.js.map
+  try { exports.KEYS = KEYS; } catch(e) {}
+  try { exports.keyCommand = keyCommand; } catch(e) {}
+  try { exports.KeyboardDevice = KeyboardDevice; } catch(e) {}
 };
 
 // --- input/devices/pointer.js ---
@@ -1946,6 +2250,10 @@ class Renderer {
                 this.drawGameoverScreen(renderState);
                 break;
         }
+        if (renderState.cursor)
+            this.drawCursor(renderState.cursor);
+        if (renderState.notice)
+            this.drawNotice(renderState.notice);
     }
     drawBoard(renderState) {
         const ctx = this.ctx;
@@ -2351,6 +2659,39 @@ class Renderer {
         ctx.textBaseline = 'middle';
         ctx.fillText(`Score: ${rs.score}`, this.width / 2, buttonY + bs * 2.5);
         rs.buttons.forEach(b => this.drawButton(b));
+    }
+    drawCursor(r) {
+        const ctx = this.ctx;
+        const w = Math.max(3, this.layout.blockSize * 0.08);
+        ctx.save();
+        ctx.lineJoin = 'round';
+        // A dark rim keeps the gold visible on light tiles and yellow buttons
+        ctx.strokeStyle = '#1a1a2e';
+        ctx.lineWidth = w * 2;
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = '#FFD700';
+        ctx.lineWidth = w;
+        ctx.strokeRect(r.x, r.y, r.w, r.h);
+        ctx.restore();
+    }
+    drawNotice(text) {
+        const ctx = this.ctx;
+        const size = Math.max(13, Math.min(22, this.width / 28));
+        ctx.save();
+        ctx.font = `bold ${size}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const w = Math.min(this.width - 16, ctx.measureText(text).width + size * 2);
+        const h = size * 2.2;
+        const y = this.height - h * 0.75; // below the buttons of every screen
+        ctx.fillStyle = 'rgba(15, 15, 35, 0.92)';
+        ctx.fillRect((this.width - w) / 2, y - h / 2, w, h);
+        ctx.strokeStyle = '#FFD700';
+        ctx.lineWidth = 2;
+        ctx.strokeRect((this.width - w) / 2, y - h / 2, w, h);
+        ctx.fillStyle = '#FFF';
+        ctx.fillText(text, this.width / 2, y, w - size);
+        ctx.restore();
     }
     drawButton(b) {
         const img = this.assets.getButtonImage(b.id);

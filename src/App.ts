@@ -8,12 +8,16 @@ import { GameEvent, GameSession } from './game/GameSession';
 import { GameStateType } from './game/GameState';
 import { AppCommand } from './input/Command';
 import { InputRouter, InputView } from './input/InputRouter';
+import { GamepadDevice } from './input/devices/gamepad';
+import { KeyboardDevice } from './input/devices/keyboard';
 import { PointerDevice } from './input/devices/pointer';
 import { GameStorage } from './storage/GameStorage';
 import { SaveKeeper } from './storage/SaveKeeper';
 import { AssetGenerator } from './ui/AssetGenerator';
 import { Layout, buttonsFor, computeLayout } from './ui/Layout';
 import { Renderer } from './ui/Renderer';
+
+const NOTICE_MS = 2200;
 
 export class App {
   private session = new GameSession();
@@ -26,14 +30,16 @@ export class App {
   private renderer: Renderer;
   private input: InputRouter;
   private frameId: number | null = null;
+  private notice: string | null = null;
+  private noticeTimer = 0;
 
   constructor(canvas: HTMLCanvasElement) {
     this.display = new CanvasDisplay(canvas);
     this.layout = computeLayout(this.display.width, this.display.height);
     this.renderer = new Renderer(this.display);
-    this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c));
+    this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
     this.input.blocked = true; // until the saved game is restored
-    this.input.listen(new PointerDevice(this.display));
+    this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
     this.watchPage();
     this.init();
   }
@@ -81,11 +87,22 @@ export class App {
   private handleCommand(cmd: AppCommand): void {
     if (cmd.type === 'MUTE_TOGGLE') {
       this.sound.toggleMute();
+    } else if (cmd.type === 'NOTICE') {
+      this.showNotice(cmd.text);
     } else {
       if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT') this.sound.playClick();
       this.handleEvents(this.session.dispatch(cmd));
     }
     this.render();
+  }
+
+  private showNotice(text: string): void {
+    this.notice = text;
+    clearTimeout(this.noticeTimer);
+    this.noticeTimer = window.setTimeout(() => {
+      this.notice = null;
+      this.render();
+    }, NOTICE_MS);
   }
 
   private onSecond(): void {
@@ -149,6 +166,8 @@ export class App {
         matchAnimation: this.matchAnimation.data,
         muted: this.sound.muted,
         buttons,
+        cursor: this.input.cursorRect,
+        notice: this.notice,
       });
     });
   }
