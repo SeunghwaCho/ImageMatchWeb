@@ -1,6 +1,6 @@
 {
   "name": "image-match-web",
-  "version": "1.2.3",
+  "version": "1.2.4",
   "description": "Image Match Game - Web version ported from Android",
   "main": "dist/bundle.js",
   "scripts": {

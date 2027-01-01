@@ -39,6 +39,8 @@ export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'
   /** 첫 화면으로 간다. 하던 스테이지는 멈춘 채 남고, 오늘의 퍼즐은 그만둔다. */
   | { type: 'HOME' }
   | { type: 'SETTINGS'; to: 'open' | 'close' }
+  /** 설정에서 여는 개인정보 처리방침. */
+  | { type: 'POLICY'; to: 'open' | 'close' | 'next' | 'prev' }
   /** 설정 하나를 켜고 끈다. 소리는 MUTE_TOGGLE 이다. */
   | { type: 'TOGGLE'; what: 'buzz' | 'logo' }
   /** 켤 때의 로고를 넘긴다. */

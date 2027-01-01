@@ -18,6 +18,8 @@ import { Records } from './game/Records';
 import { Point } from './game/deal';
 import { dailyLevel, dayKey } from './game/levels';
 import { HelpBook, fontOf } from './help/HelpBook';
+import { PolicyScreen } from './ui/PolicyScreen';
+import { font } from './ui/paint';
 import { AppCommand } from './input/Command';
 import { InputRouter, InputView } from './input/InputRouter';
 import { GamepadDevice } from './input/devices/gamepad';
@@ -57,6 +59,10 @@ export class App {
   /** 방금 이긴 판에서 전보다 별을 더 받았다. */
   private better = false;
   private stages = new StageScreen();
+  private policy = new PolicyScreen((text, px, bold) => {
+    this.display.ctx.font = font(px, bold ? 800 : 500);
+    return this.display.ctx.measureText(text).width;
+  });
   private storage = new GameStorage();
   private saves = new SaveKeeper(this.storage);
   private sound = new SoundManager();
@@ -203,6 +209,7 @@ export class App {
     if (this.help.isOpen) this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
     else if (this.characters.isOpen) this.handleCommand({ type: 'CHARACTER', to: 'close' });
     else if (this.stages.isOpen) this.handleCommand({ type: 'STAGES', to: 'close' });
+    else if (this.policy.isOpen) this.handleCommand({ type: 'POLICY', to: 'close' });
     else if (this.configuring) this.handleCommand({ type: 'SETTINGS', to: 'close' });
     else if (this.session.state === GameStateType.PLAY) this.handleCommand({ type: 'PAUSE' });
     else if (this.daily) this.handleCommand({ type: 'HOME' });
@@ -232,6 +239,9 @@ export class App {
     }
     if (this.stages.isOpen) {
       return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
+    }
+    if (this.policy.isOpen) {
+      return { state: GameStateType.NONE, layout: this.layout, buttons: this.policy.buttons(width, height), back: { type: 'POLICY', to: 'close' } };
     }
     if (this.configuring) {
       return { state: GameStateType.NONE, layout: this.layout, buttons: settingButtons(this.layout, { sound: !this.sound.muted, buzz: isOn('buzz'), logo: isOn('logo') }), back: { type: 'SETTINGS', to: 'close' } };
@@ -266,6 +276,8 @@ export class App {
     } else if (cmd.type === 'SETTINGS') {
       this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
       this.configuring = cmd.to === 'open';
+    } else if (cmd.type === 'POLICY') {
+      this.turnPolicy(cmd.to);
     } else if (cmd.type === 'TOGGLE') {
       this.sound.play('click');
       turn(cmd.what, !isOn(cmd.what));
@@ -302,6 +314,13 @@ export class App {
     if (to === 'open') this.stages.open(this.highStage);
     else if (to === 'close') this.stages.close();
     else this.stages.turn(to === 'next' ? 1 : -1, this.highStage);
+  }
+
+  private turnPolicy(to: Extract<AppCommand, { type: 'POLICY' }>['to']): void {
+    this.sound.play(to === 'close' ? 'pause' : 'click');
+    if (to === 'open') this.policy.open();
+    else if (to === 'close') this.policy.close();
+    else this.policy.turn(to === 'next' ? 1 : -1, this.layout.width, this.layout.height);
   }
 
   /** 하던 스테이지는 main 에 그대로 있다. */
@@ -565,6 +584,7 @@ export class App {
         characters: this.characters.isOpen ? this.characters : null,
         asking: this.asking,
         settings: this.configuring,
+        policy: this.policy.isOpen ? this.policy : null,
         going: this.going,
         opening,
       });

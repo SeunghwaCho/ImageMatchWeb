@@ -14,6 +14,7 @@ import { Mood, Roster, pickedOne } from '../character/roster';
 import { Records } from '../game/Records';
 import { boardNote } from '../game/levels';
 import { FOOT, OpeningLook, openingLogo } from './Opening';
+import { PolicyScreen } from './PolicyScreen';
 import { StageScreen } from './StageScreen';
 import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
 import { FELT, FELT_DEEP, GOLD, INK, IVORY, NIGHT, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
@@ -54,6 +55,8 @@ export interface RenderState {
   asking: boolean;
   /** 설정 화면을 폈다. */
   settings: boolean;
+  /** 설정 위에 펼친 개인정보 처리방침. */
+  policy: PolicyScreen | null;
   /** 하던 판을 멈춰 두고 첫 화면에 와 있다. */
   going: boolean;
   /** 얼어 있는 빈칸. */
@@ -139,7 +142,7 @@ export class Renderer {
     ctx.fillStyle = FELT_DEEP;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    const { help, characters, stages, asking, settings, opening } = renderState;
+    const { help, characters, stages, asking, settings, policy, opening } = renderState;
     if (opening?.leave === 0) {
       this.drawOpening(opening, renderState);
       if (renderState.notice) this.drawNotice(renderState.notice);
@@ -149,6 +152,7 @@ export class Renderer {
     switch (covered ? 0 : renderState.state) {
       case 0:
         if (asking) this.drawExitScreen(renderState);
+        else if (policy) policy.draw(ctx, this.width, this.height, renderState.buttons, renderState.pressed);
         else if (settings) this.drawSettings(renderState);
         else if (help) help.draw(ctx, this.width, this.height, this.helpArt);
         else if (characters) characters.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);

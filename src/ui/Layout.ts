@@ -11,7 +11,8 @@ export type ButtonId =
   | 'daily' | 'leave' | 'stages' | 'stages-close' | 'stages-prev' | 'stages-next' | `stage-${number}`
   | 'help-close' | 'help-prev' | 'help-next' | 'help-list' | `help-page-${number}`
   | 'character' | `char-${string}` | 'exit' | 'exit-stay' | 'exit-home' | 'exit-leave' | 'logo'
-  | 'settings' | 'settings-close' | 'set-logo' | 'set-buzz';
+  | 'settings' | 'settings-close' | 'set-logo' | 'set-buzz'
+  | 'policy' | 'policy-close' | 'policy-prev' | 'policy-next';
 
 export interface Button extends Rect {
   id: ButtonId;
@@ -156,6 +157,7 @@ export function settingButtons(l: Layout, on: { sound: boolean; buzz: boolean; l
     ['mute', `소리: ${word(on.sound)}`, { type: 'MUTE_TOGGLE' }],
     ['set-buzz', `진동: ${word(on.buzz)}`, { type: 'TOGGLE', what: 'buzz' }],
     ['set-logo', `시작할 때 로고: ${word(on.logo)}`, { type: 'TOGGLE', what: 'logo' }],
+    ['policy', '개인정보 처리방침', { type: 'POLICY', to: 'open' }],
     ['settings-close', '닫기', { type: 'SETTINGS', to: 'close' }],
   ], 'settings-close');
 }

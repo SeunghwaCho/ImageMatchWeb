@@ -57,6 +57,8 @@ var dailyLevel = __require('game/levels').dailyLevel;
 var dayKey = __require('game/levels').dayKey;
 var HelpBook = __require('help/HelpBook').HelpBook;
 var fontOf = __require('help/HelpBook').fontOf;
+var PolicyScreen = __require('ui/PolicyScreen').PolicyScreen;
+var font = __require('ui/paint').font;
 var InputRouter = __require('input/InputRouter').InputRouter;
 var GamepadDevice = __require('input/devices/gamepad').GamepadDevice;
 var KeyboardDevice = __require('input/devices/keyboard').KeyboardDevice;
@@ -95,6 +97,10 @@ class App {
         /** 방금 이긴 판에서 전보다 별을 더 받았다. */
         this.better = false;
         this.stages = new StageScreen();
+        this.policy = new PolicyScreen((text, px, bold) => {
+            this.display.ctx.font = font(px, bold ? 800 : 500);
+            return this.display.ctx.measureText(text).width;
+        });
         this.storage = new GameStorage();
         this.saves = new SaveKeeper(this.storage);
         this.sound = new SoundManager();
@@ -238,6 +244,8 @@ class App {
             this.handleCommand({ type: 'CHARACTER', to: 'close' });
         else if (this.stages.isOpen)
             this.handleCommand({ type: 'STAGES', to: 'close' });
+        else if (this.policy.isOpen)
+            this.handleCommand({ type: 'POLICY', to: 'close' });
         else if (this.configuring)
             this.handleCommand({ type: 'SETTINGS', to: 'close' });
         else if (this.session.state === GameStateType.PLAY)
@@ -270,6 +278,9 @@ class App {
         }
         if (this.stages.isOpen) {
             return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
+        }
+        if (this.policy.isOpen) {
+            return { state: GameStateType.NONE, layout: this.layout, buttons: this.policy.buttons(width, height), back: { type: 'POLICY', to: 'close' } };
         }
         if (this.configuring) {
             return { state: GameStateType.NONE, layout: this.layout, buttons: settingButtons(this.layout, { sound: !this.sound.muted, buzz: isOn('buzz'), logo: isOn('logo') }), back: { type: 'SETTINGS', to: 'close' } };
@@ -309,6 +320,9 @@ class App {
         else if (cmd.type === 'SETTINGS') {
             this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
             this.configuring = cmd.to === 'open';
+        }
+        else if (cmd.type === 'POLICY') {
+            this.turnPolicy(cmd.to);
         }
         else if (cmd.type === 'TOGGLE') {
             this.sound.play('click');
@@ -355,6 +369,15 @@ class App {
             this.stages.close();
         else
             this.stages.turn(to === 'next' ? 1 : -1, this.highStage);
+    }
+    turnPolicy(to) {
+        this.sound.play(to === 'close' ? 'pause' : 'click');
+        if (to === 'open')
+            this.policy.open();
+        else if (to === 'close')
+            this.policy.close();
+        else
+            this.policy.turn(to === 'next' ? 1 : -1, this.layout.width, this.layout.height);
     }
     /** 하던 스테이지는 main 에 그대로 있다. */
     openDaily() {
@@ -621,6 +644,7 @@ class App {
                 characters: this.characters.isOpen ? this.characters : null,
                 asking: this.asking,
                 settings: this.configuring,
+                policy: this.policy.isOpen ? this.policy : null,
                 going: this.going,
                 opening,
             });
@@ -1542,7 +1566,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.2.3',
+    versionName: '1.2.4',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -3367,6 +3391,114 @@ const HELP_PAGES = [
   try { exports.HELP_PAGES = HELP_PAGES; } catch(e) {}
 };
 
+// --- ui/PolicyScreen.js ---
+__modules['ui/PolicyScreen'] = function(exports) {
+// 개인정보 처리방침. 구글 플레이는 앱 안에서도 방침을 볼 수 있게 하라고 한다. 인터넷 없이 읽도록 글을 그대로 넣었다.
+// 같은 글이 블로그(POLICY_URL)에도 있다: 한쪽을 고치면 다른 쪽도 고친다(ImageMatch 의 store/privacy_policy.md).
+var wrap = __require('help/HelpBook').wrap;
+var GOLD = __require('ui/paint').GOLD;
+var INK = __require('ui/paint').INK;
+var IVORY = __require('ui/paint').IVORY;
+var SOFT = __require('ui/paint').SOFT;
+var paintKey = __require('ui/paint').paintKey;
+var write = __require('ui/paint').write;
+const POLICY_URL = 'chobocho.tistory.com/2461510';
+/** [제목, 글…] */
+const POLICY = [
+    ['1. 수집하는 개인정보', '이 게임은 개인정보를 수집하지 않습니다. 회원 가입과 광고, 결제, 이용자 분석 도구가 없습니다.', '안드로이드 앱에는 인터넷 권한이 없어 앱이 스스로 정보를 밖으로 보내지 않습니다.'],
+    ['2. 기기에 저장하는 것', '게임을 이어 할 수 있도록 하던 판, 점수와 별, 고른 캐릭터, 소리와 진동 같은 설정을 기기에 저장합니다. 개발자는 이 내용을 볼 수 없습니다.'],
+    ['3. 권한', '안드로이드 앱은 진동 권한만 사용합니다. 카메라, 위치, 연락처, 저장 공간 권한은 요청하지 않습니다.'],
+    ['4. 제3자 제공', '개발자는 이용자의 정보를 누구에게도 제공하거나 팔지 않습니다.', '기기에서 안드로이드 백업을 켜 두었다면, 저장된 게임 데이터가 이용자 본인의 구글 계정에 백업될 수 있습니다. 이 백업은 구글이 관리하며 개발자는 볼 수 없습니다.', '구글 플레이는 구글의 개인정보처리방침에 따라 설치 수나 비정상 종료 같은 통계를 개발자에게 제공할 수 있습니다.'],
+    ['5. 보관과 삭제', '저장된 게임 데이터는 이용자가 지울 때까지 기기에 남습니다. 기기 설정에서 앱의 데이터를 지우거나 앱을 삭제하면 기기에서 지워집니다. 구글 계정의 백업은 구글 계정이나 기기의 백업 설정에서 관리할 수 있습니다.'],
+    ['6. 어린이', '이 게임은 어린이를 포함한 누구의 개인정보도 수집하지 않습니다.'],
+    ['7. 방침의 변경', `내용이 바뀌면 ${POLICY_URL} 에 알리고 시행일을 고칩니다.`],
+    ['8. 문의', '개발자: chobocho', '구글 플레이의 앱 페이지에 있는 개발자 연락처로 문의해 주세요.'],
+];
+const GAP = 8;
+class PolicyScreen {
+    constructor(measure) {
+        this.measure = measure;
+        this.isOpen = false;
+        this.page = 0;
+        this.cut = { key: '', pages: [] };
+    }
+    open() { this.isOpen = true; this.page = 0; }
+    close() { this.isOpen = false; }
+    turn(by, w, h) { this.page = Math.max(0, Math.min(this.pages(w, h).length - 1, this.at(w, h) + by)); }
+    /** 화면이 커져 쪽이 줄었으면 마지막 쪽이다. */
+    at(w, h) { return Math.min(this.page, this.pages(w, h).length - 1); }
+    /** 글이 놓이는 자리와 글자 크기. */
+    body(w, h) {
+        const low = h < 480, px = low ? 14 : Math.min(20, Math.max(16, Math.min(w, h) * 0.024));
+        const y = low ? 50 : 96, bw = Math.min(w - 40, 760);
+        return { x: (w - bw) / 2, y, w: bw, h: this.foot(w, h).y - y - 12, px, line: px * 1.5 };
+    }
+    /** 화면에 맞게 나눈 쪽들. 제목만 남기고 쪽을 넘기지 않는다. */
+    pages(w, h) {
+        const key = `${w}|${h}`;
+        if (this.cut.key === key)
+            return this.cut.pages;
+        const b = this.body(w, h), most = b.h / b.line;
+        const lines = POLICY.flatMap(([title, ...paras], s) => [
+            ...wrap(title, b.w, b.px * 1.1, true, this.measure).map((text, i) => ({ text, head: true, gap: s > 0 && i === 0 ? 0.7 : 0 })),
+            ...paras.flatMap(p => wrap(p, b.w, b.px, false, this.measure).map((text, i) => ({ text, head: false, gap: i === 0 ? 0.2 : 0 }))),
+        ]);
+        const pages = [[]];
+        let used = 0;
+        for (const line of lines) {
+            let now = pages[pages.length - 1];
+            if (now.length > 0 && used + line.gap + 1 > most) {
+                let n = now.length;
+                while (n > 1 && now[n - 1].head)
+                    n--;
+                pages.push(now = now.splice(n));
+                used = now.length;
+            }
+            used += (now.length > 0 ? line.gap : 0) + 1;
+            now.push(line);
+        }
+        this.cut = { key, pages };
+        return pages;
+    }
+    buttons(w, h) {
+        const f = this.foot(w, h), side = Math.min(f.w * 0.27, 150), mid = Math.min(f.w - side * 2 - GAP * 2, 240);
+        const x = (w - side * 2 - mid - GAP * 2) / 2, at = this.at(w, h);
+        const list = [];
+        if (at > 0)
+            list.push({ id: 'policy-prev', text: '이전', command: { type: 'POLICY', to: 'prev' }, x, y: f.y, w: side, h: f.h });
+        list.push({ id: 'policy-close', text: '닫기', command: { type: 'POLICY', to: 'close' }, primary: true, x: x + side + GAP, y: f.y, w: mid, h: f.h });
+        if (at < this.pages(w, h).length - 1)
+            list.push({ id: 'policy-next', text: '다음', command: { type: 'POLICY', to: 'next' }, x: x + side + mid + GAP * 2, y: f.y, w: side, h: f.h });
+        return list;
+    }
+    draw(ctx, w, h, buttons, pressed) {
+        const low = h < 480, b = this.body(w, h), pages = this.pages(w, h), at = this.at(w, h);
+        write(ctx, '개인정보 처리방침', w / 2, low ? 18 : 40, low ? 20 : Math.min(28, w * 0.07), IVORY, 'center', 900, w - 24);
+        write(ctx, `시행일 2027년 1월 1일${pages.length > 1 ? `  ·  ${at + 1} / ${pages.length}` : ''}`, w / 2, low ? 38 : 70, low ? 12 : 14, SOFT, 'center', 600, w - 24);
+        let y = b.y;
+        pages[at].forEach((line, i) => {
+            if (i > 0)
+                y += line.gap * b.line;
+            write(ctx, line.text, b.x, y + b.line / 2, line.head ? b.px * 1.1 : b.px, line.head ? GOLD : IVORY, 'left', line.head ? 800 : 500, b.w);
+            y += b.line;
+        });
+        for (const k of buttons) {
+            const cy = paintKey(ctx, k.x, k.y, k.w, k.h, !!k.primary, pressed !== null && pressed.x === k.x && pressed.y === k.y);
+            write(ctx, k.text ?? '', k.x + k.w / 2, cy + 1, k.h * 0.38, INK, 'center', 800, k.w * 0.9);
+        }
+    }
+    foot(w, h) {
+        const bh = h < 480 ? 44 : Math.min(60, Math.max(48, h * 0.07));
+        return { x: 12, y: h - bh - (h < 480 ? 8 : 18), w: w - 24, h: bh };
+    }
+}
+//# sourceMappingURL=PolicyScreen.js.map
+  try { exports.POLICY_URL = POLICY_URL; } catch(e) {}
+  try { exports.POLICY = POLICY; } catch(e) {}
+  try { exports.GAP = GAP; } catch(e) {}
+  try { exports.PolicyScreen = PolicyScreen; } catch(e) {}
+};
+
 // --- input/InputRouter.js ---
 __modules['input/InputRouter'] = function(exports) {
 // 장치가 내보낸 명령의 뜻을 지금 화면에 맞춰 푼다. 상태를 따로 기억하지 않고 늘 물어본다.
@@ -3611,6 +3743,7 @@ function settingButtons(l, on) {
         ['mute', `소리: ${word(on.sound)}`, { type: 'MUTE_TOGGLE' }],
         ['set-buzz', `진동: ${word(on.buzz)}`, { type: 'TOGGLE', what: 'buzz' }],
         ['set-logo', `시작할 때 로고: ${word(on.logo)}`, { type: 'TOGGLE', what: 'logo' }],
+        ['policy', '개인정보 처리방침', { type: 'POLICY', to: 'open' }],
         ['settings-close', '닫기', { type: 'SETTINGS', to: 'close' }],
     ], 'settings-close');
 }
@@ -4530,7 +4663,7 @@ class Renderer {
         // Clear
         ctx.fillStyle = FELT_DEEP;
         ctx.fillRect(0, 0, this.width, this.height);
-        const { help, characters, stages, asking, settings, opening } = renderState;
+        const { help, characters, stages, asking, settings, policy, opening } = renderState;
         if (opening?.leave === 0) {
             this.drawOpening(opening, renderState);
             if (renderState.notice)
@@ -4542,6 +4675,8 @@ class Renderer {
             case 0:
                 if (asking)
                     this.drawExitScreen(renderState);
+                else if (policy)
+                    policy.draw(ctx, this.width, this.height, renderState.buttons, renderState.pressed);
                 else if (settings)
                     this.drawSettings(renderState);
                 else if (help)
