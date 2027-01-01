@@ -1,17 +1,25 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -eu
 
+# Always build relative to the project, even when called from another directory.
+cd "$(dirname "$0")"
 BUILD_DIR="build"
 
-# Clean previous build
-rm -rf "$BUILD_DIR"
-
-# Compile TypeScript and bundle
-echo "Building..."
-npm run build
-if [ $? -ne 0 ]; then
-    echo "Build failed!"
+if ! command -v npm >/dev/null 2>&1; then
+    echo "npm is required to build this project." >&2
     exit 1
 fi
+
+# Install development dependencies on a fresh checkout.
+if [ ! -x node_modules/.bin/tsc ]; then
+    echo "Installing dependencies..."
+    npm ci --include=dev
+fi
+
+# Compile before removing the previous deployable build.
+echo "Building..."
+npm run build
+rm -rf "$BUILD_DIR"
 
 # Create deployable build folder
 echo "Creating build folder..."
