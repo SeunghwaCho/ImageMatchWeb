@@ -1,6 +1,8 @@
 // 특수 상황에서만 나오는 타일과 아이템 타일의 지금 동작을 고정한다. 구조를 바꾸거나 타일을 더해도 그대로여야 한다.
 import { Board } from '../game/Board';
+import { BoardProfile, ITEM_TILES, PLAIN_TILES } from '../game/BoardProfile';
 import { Mahjong } from '../game/Mahjong';
+import { SAVE_V1_PLAYING } from './fixtures/save-v1';
 
 const NANHEE = 67;
 const cells = (b: Board): number[] => b.getBoard().flat().filter(t => t !== 0);
@@ -74,4 +76,39 @@ describe('아이템 타일', () => {
   test('24번: 하나에 시간 +15', () => expect(after(24)).toEqual({ time: 52, hint: 3 }));
   test('43번: 하나에 시간 +30(최대 60)', () => expect(after(43)).toEqual({ time: 60, hint: 3 }));
   test('2번: 하나에 힌트 +1, 시간 +42(최대 60)', () => expect(after(2)).toEqual({ time: 60, hint: 5 }));
+});
+
+describe('타일 목록', () => {
+  const slots = (b: Board): number[] => (b as any).imageList.slice(1, BoardProfile.blockKind + 1);
+
+  test('1.0.0 의 타일 65종이 모두 남아 있고 35종이 더해졌다', () => {
+    const all = [...ITEM_TILES, ...PLAIN_TILES].sort((a, b) => a - b);
+    expect(all.slice(0, 65)).toEqual(Array.from({ length: 65 }, (_, i) => i + 1));
+    expect(all.slice(65)).toEqual(Array.from({ length: 35 }, (_, i) => i + 68));
+  });
+
+  test('아이템 타일은 늘 한 자리씩 차지한다: 타일을 더해도 나올 확률이 그대로다', () => {
+    for (let i = 0; i < 200; i++) {
+      const s = slots(new Board(8, 12, 65));
+      expect(new Set(s).size).toBe(65);
+      for (const item of ITEM_TILES) expect(s).toContain(item);
+      expect(s).not.toContain(66);
+      expect(s).not.toContain(NANHEE);
+    }
+  });
+
+  test('모든 타일이 언젠가는 나온다', () => {
+    const seen = new Set<number>();
+    const board = new Board(8, 12, 65);
+    for (let i = 0; i < 3000; i++) { board.setStage(20); cells(board).forEach(t => seen.add(t)); }
+    expect([...seen].sort((a, b) => a - b)).toEqual([...ITEM_TILES, ...PLAIN_TILES].sort((a, b) => a - b));
+  });
+
+  test('1.0.0 저장에서 이어도 다음 판에는 새 타일이 나온다', () => {
+    const game = new Mahjong();
+    game.fromJSON(JSON.parse(JSON.stringify(SAVE_V1_PLAYING)));
+    const seen = new Set<number>();
+    for (let i = 0; i < 100; i++) { game.newGame(); game.getBoard().setStage(20); cells(game.getBoard()).forEach(t => seen.add(t)); }
+    expect([...seen].some(t => t >= 68)).toBe(true);
+  });
 });

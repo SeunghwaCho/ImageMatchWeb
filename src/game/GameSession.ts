@@ -1,6 +1,6 @@
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
-import { BoardProfile } from './BoardProfile';
+import { BoardProfile, ITEM_TILES } from './BoardProfile';
 import { GameStateValue } from './GameState';
 import { Mahjong } from './Mahjong';
 
@@ -27,9 +27,6 @@ export type GameEvent =
   | { t: 'timeLow'; time: number }
   | { t: 'state'; state: GameStateValue };
 
-const ITEMS: readonly number[] = [
-  BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
-];
 const TIME_LOW = 5;
 
 export class GameSession {
@@ -109,7 +106,7 @@ export class GameSession {
       ? [{ t: 'missed', x, y }]
       : [{
         t: 'matched', x, y, blocks,
-        items: blocks.map(b => b.type).filter(t => ITEMS.includes(t)),
+        items: blocks.map(b => b.type).filter(t => ITEM_TILES.includes(t)),
         cleared: game.isFinishGame(),
       }];
     // 지운 짝 말고도 달라졌으면 막힌 판을 다시 놓은 것이다

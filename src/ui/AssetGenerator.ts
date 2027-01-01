@@ -1,3 +1,5 @@
+import { BoardProfile } from '../game/BoardProfile';
+
 export class AssetGenerator {
   private blockImages: CanvasImageSource[] = [];
   private buttonImages: Map<string, CanvasImageSource> = new Map();
@@ -75,6 +77,10 @@ export class AssetGenerator {
     blockPromises.push(this.loadImage('assets/blocks/hint.png'));       // index 66
     blockPromises.push(this.loadImage('assets/blocks/block99.png'));    // index 67 (NANHEE)
 
+    for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
+      blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
+    }
+
     // Load button images
     const buttonEntries = Object.entries(AssetGenerator.BUTTON_FILE_MAP);
     const buttonPromises = buttonEntries.map(([, filename]) =>
@@ -135,7 +141,7 @@ export class AssetGenerator {
     this.blockImages = [];
     const bs = this.blockSize;
 
-    for (let i = 0; i <= 67; i++) {
+    for (let i = 0; i <= BoardProfile.LAST_TILE; i++) {
       const raw = i < this.rawBlockImages.length ? this.rawBlockImages[i] : null;
       if (raw) {
         this.blockImages.push(this.drawImageToCanvas(raw, bs, bs));

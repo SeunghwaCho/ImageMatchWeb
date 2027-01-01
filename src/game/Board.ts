@@ -1,5 +1,5 @@
 import { Block } from './Block';
-import { BoardProfile } from './BoardProfile';
+import { BoardProfile, ITEM_TILES, PLAIN_TILES } from './BoardProfile';
 
 export interface IBoard {
   getBoard(): number[][];
@@ -54,17 +54,24 @@ export class Board implements IBoard {
     this.shuffleImageList();
   }
 
+  /**
+   * 자리(1..blockKind)마다 쓸 타일을 정한다. 아이템 타일은 늘 모두 들어가고 나머지 자리만 전체 타일에서 뽑는다:
+   * 타일을 아무리 더해도 아이템이 나올 확률은 그대로다. 그 밖의 번호(힌트, 난희)는 자기 자신이다.
+   */
   private shuffleImageList(): void {
-    const totalImages = BoardProfile.blockKind + 3; // block0..blockKind + hint + block99
-    this.imageList = Array.from({ length: totalImages }, (_, i) => i);
+    const plain = this.shuffled(PLAIN_TILES).slice(0, Math.max(0, this.blockKind - ITEM_TILES.length));
+    const slots = this.shuffled([...ITEM_TILES, ...plain]).slice(0, this.blockKind);
+    this.imageList = Array.from({ length: BoardProfile.NANHEE + 1 }, (_, i) => i);
+    slots.forEach((tile, i) => { this.imageList[i + 1] = tile; });
+  }
 
-    for (let i = 1; i <= this.blockKind; i++) {
-      const next = Math.floor(this.random() * this.blockKind) + 1;
-      if (i === next || next > this.blockKind) continue;
-      const tmp = this.imageList[i];
-      this.imageList[i] = this.imageList[next];
-      this.imageList[next] = tmp;
+  private shuffled(list: readonly number[]): number[] {
+    const out = [...list];
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
     }
+    return out;
   }
 
   private initBoard(): void {
@@ -78,6 +85,7 @@ export class Board implements IBoard {
 
   setStage(stage: number): void {
     this.initBoard();
+    this.shuffleImageList();
     this.hintBlocks = [];
 
     const blockStart = 1;

@@ -396,6 +396,7 @@ const BoardProfile = {
     versionName: '1.0.0',
     boardWidth: 8,
     boardHeight: 12,
+    /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
     blockKind: 65,
     // Item tiles
     MASTER_CHO: 2,
@@ -405,9 +406,25 @@ const BoardProfile = {
     // Special images
     HINT: 66, // highlight drawn over hinted tiles, never on a board
     NANHEE: 67, // only appears when a stuck board has 10 tiles or fewer left
+    // Tiles drawn with gamemaker (tools/make_tiles.py). Add new ones at the end only.
+    ADDED_FIRST: 68,
+    LAST_TILE: 102,
 };
+/** 지우면 시간이나 힌트를 주는 타일. */
+const ITEM_TILES = [
+    BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
+];
+const range = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+/** 아이템도 특수 그림도 아닌, 그림만 다른 타일 전부. */
+const PLAIN_TILES = [
+    ...range(1, 65).filter(t => !ITEM_TILES.includes(t)),
+    ...range(BoardProfile.ADDED_FIRST, BoardProfile.LAST_TILE),
+];
 //# sourceMappingURL=BoardProfile.js.map
   try { exports.BoardProfile = BoardProfile; } catch(e) {}
+  try { exports.ITEM_TILES = ITEM_TILES; } catch(e) {}
+  try { exports.range = range; } catch(e) {}
+  try { exports.PLAIN_TILES = PLAIN_TILES; } catch(e) {}
 };
 
 // --- game/GameSession.js ---
@@ -415,10 +432,8 @@ __modules['game/GameSession'] = function(exports) {
 // 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
 // 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var ITEM_TILES = __require('game/BoardProfile').ITEM_TILES;
 var Mahjong = __require('game/Mahjong').Mahjong;
-const ITEMS = [
-    BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
-];
 const TIME_LOW = 5;
 class GameSession {
     constructor(create = () => new Mahjong()) {
@@ -490,7 +505,7 @@ class GameSession {
             ? [{ t: 'missed', x, y }]
             : [{
                     t: 'matched', x, y, blocks,
-                    items: blocks.map(b => b.type).filter(t => ITEMS.includes(t)),
+                    items: blocks.map(b => b.type).filter(t => ITEM_TILES.includes(t)),
                     cleared: game.isFinishGame(),
                 }];
         // 지운 짝 말고도 달라졌으면 막힌 판을 다시 놓은 것이다
@@ -508,7 +523,6 @@ class GameSession {
     }
 }
 //# sourceMappingURL=GameSession.js.map
-  try { exports.ITEMS = ITEMS; } catch(e) {}
   try { exports.TIME_LOW = TIME_LOW; } catch(e) {}
   try { exports.GameSession = GameSession; } catch(e) {}
 };
@@ -709,6 +723,8 @@ class Mahjong {
 __modules['game/Board'] = function(exports) {
 var Block = __require('game/Block').Block;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var ITEM_TILES = __require('game/BoardProfile').ITEM_TILES;
+var PLAIN_TILES = __require('game/BoardProfile').PLAIN_TILES;
 class Board {
     constructor(w, h, blockKind, random = Math.random) {
         this.random = random;
@@ -732,17 +748,23 @@ class Board {
         this.hintBlocks = [];
         this.shuffleImageList();
     }
+    /**
+     * 자리(1..blockKind)마다 쓸 타일을 정한다. 아이템 타일은 늘 모두 들어가고 나머지 자리만 전체 타일에서 뽑는다:
+     * 타일을 아무리 더해도 아이템이 나올 확률은 그대로다. 그 밖의 번호(힌트, 난희)는 자기 자신이다.
+     */
     shuffleImageList() {
-        const totalImages = BoardProfile.blockKind + 3; // block0..blockKind + hint + block99
-        this.imageList = Array.from({ length: totalImages }, (_, i) => i);
-        for (let i = 1; i <= this.blockKind; i++) {
-            const next = Math.floor(this.random() * this.blockKind) + 1;
-            if (i === next || next > this.blockKind)
-                continue;
-            const tmp = this.imageList[i];
-            this.imageList[i] = this.imageList[next];
-            this.imageList[next] = tmp;
+        const plain = this.shuffled(PLAIN_TILES).slice(0, Math.max(0, this.blockKind - ITEM_TILES.length));
+        const slots = this.shuffled([...ITEM_TILES, ...plain]).slice(0, this.blockKind);
+        this.imageList = Array.from({ length: BoardProfile.NANHEE + 1 }, (_, i) => i);
+        slots.forEach((tile, i) => { this.imageList[i + 1] = tile; });
+    }
+    shuffled(list) {
+        const out = [...list];
+        for (let i = out.length - 1; i > 0; i--) {
+            const j = Math.floor(this.random() * (i + 1));
+            [out[i], out[j]] = [out[j], out[i]];
         }
+        return out;
     }
     initBoard() {
         for (let i = 0; i <= this.height; i++) {
@@ -754,6 +776,7 @@ class Board {
     }
     setStage(stage) {
         this.initBoard();
+        this.shuffleImageList();
         this.hintBlocks = [];
         const blockStart = 1;
         let blockTypeRange = Math.floor(this.random() * 15) + 8 + stage;
@@ -1853,6 +1876,7 @@ class SaveKeeper {
 
 // --- ui/AssetGenerator.js ---
 __modules['ui/AssetGenerator'] = function(exports) {
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
 class AssetGenerator {
     constructor(blockSize) {
         this.blockImages = [];
@@ -1878,6 +1902,9 @@ class AssetGenerator {
         }
         blockPromises.push(this.loadImage('assets/blocks/hint.png')); // index 66
         blockPromises.push(this.loadImage('assets/blocks/block99.png')); // index 67 (NANHEE)
+        for (let i = BoardProfile.ADDED_FIRST; i <= BoardProfile.LAST_TILE; i++) {
+            blockPromises.push(this.loadImage(`assets/blocks/block${i}.png`));
+        }
         // Load button images
         const buttonEntries = Object.entries(AssetGenerator.BUTTON_FILE_MAP);
         const buttonPromises = buttonEntries.map(([, filename]) => this.loadImage(`assets/buttons/${filename}`));
@@ -1926,7 +1953,7 @@ class AssetGenerator {
     rebuildFromLoaded() {
         this.blockImages = [];
         const bs = this.blockSize;
-        for (let i = 0; i <= 67; i++) {
+        for (let i = 0; i <= BoardProfile.LAST_TILE; i++) {
             const raw = i < this.rawBlockImages.length ? this.rawBlockImages[i] : null;
             if (raw) {
                 this.blockImages.push(this.drawImageToCanvas(raw, bs, bs));
