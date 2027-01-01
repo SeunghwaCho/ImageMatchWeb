@@ -4388,16 +4388,10 @@ AssetGenerator.SYMBOLS = [
 __modules['ui/Opening'] = function(exports) {
 var FELT_DEEP = __require('ui/paint').FELT_DEEP;
 var NIGHT = __require('ui/paint').NIGHT;
-/** 로고만 보이는 시간. 그림을 다 읽지 못했으면 더 길어진다. */
+/** 로고만 보이는 시간. 게임을 다 읽지 못했으면 더 길어진다. */
 const ALONE_MS = 700;
-/** 뒤의 패가 다 놓이는 데 걸리는 시간. */
-const RISE_MS = 1500;
-/** 그 가운데 패 하나가 놓이는 시간. */
-const POP_MS = 250;
-/** 꽉 찬 뒤에 바탕이 녹색이 되는 시간. */
-const GREEN_MS = 1000;
-/** 다음 화면으로 넘어가는 시간. */
-const LEAVE_MS = 450;
+/** 첫 화면으로 넘어가는 시간. */
+const LEAVE_MS = 500;
 /** 맨 아래의 주소와 버전 줄. */
 const FOOT = 44;
 const smooth = (t) => {
@@ -4420,41 +4414,18 @@ class Opening {
             this.ready ?? (this.ready = now);
         const { logo } = this;
         if (this.ready === null || (logo && this.came === null))
-            return { logo, rise: 0, green: 0, leave: 0 };
+            return { logo, leave: 0 };
         const came = this.came ?? this.ready;
-        const start = Math.max(came + ALONE_MS, this.ready);
-        const from = !logo ? this.ready : this.skipped === null ? start + RISE_MS + GREEN_MS : Math.max(this.skipped, came, this.ready);
-        if (now >= from + LEAVE_MS)
-            return null;
-        const rise = Math.max(0, Math.min(1, (now - start) / RISE_MS));
-        return { logo, rise, green: smooth((now - start - RISE_MS) / GREEN_MS), leave: smooth((now - from) / LEAVE_MS) };
+        const from = logo ? Math.max(this.ready, Math.min(came + ALONE_MS, Math.max(came, this.skipped ?? Infinity))) : this.ready;
+        return now >= from + LEAVE_MS ? null : { logo, leave: smooth((now - from) / LEAVE_MS) };
     }
 }
-/** 검은색에서 게임의 녹색으로 k(0 … 1)만큼 간 색. */
-function ground(k, alpha = 1) {
+/** 캔버스 바깥의 색: 로고 화면의 검은색에서 게임의 녹색으로, 안쪽과 나란히 바뀐다. */
+function surroundOf(look) {
+    if (!look)
+        return FELT_DEEP;
     const part = (color, i) => parseInt(color.slice(1 + i * 2, 3 + i * 2), 16);
-    return `rgba(${[0, 1, 2].map(i => Math.round(part(NIGHT, i) + (part(FELT_DEEP, i) - part(NIGHT, i)) * k)).join(', ')}, ${alpha})`;
-}
-/** 캔버스 바깥의 색. 걷히는 동안에도 안쪽과 같다. */
-const surroundOf = (look) => ground(look ? 1 - (1 - look.green) * (1 - look.leave) : 1);
-/** n 비트 LFSR 의 되먹임 값(n = 2 … 12). 1 에서 시작하면 1 … 2ⁿ-1 을 한 번씩만 지나 1 로 돌아온다. */
-const TAPS = [0x3, 0x6, 0xc, 0x14, 0x30, 0x60, 0xb8, 0x110, 0x240, 0x500, 0xe08];
-/** 0 … count-1 을 한 번씩만 지나는, 흩어진 순서. 언제나 같다. count 는 4095 까지. */
-function scatter(count) {
-    const order = [], taps = TAPS.find((_, i) => 2 ** (i + 2) > count);
-    if (taps === undefined)
-        throw new Error(`scatter: ${count}`);
-    let v = 1;
-    do {
-        if (v <= count)
-            order.push(v - 1);
-        v = v & 1 ? (v >> 1) ^ taps : v >> 1;
-    } while (v !== 1);
-    return order;
-}
-/** count 개 가운데 nth 번째로 놓이는 패가 놓인 정도(0 … 1). */
-function popOf(rise, nth, count) {
-    return smooth((rise * RISE_MS - (RISE_MS - POP_MS) * nth / Math.max(1, count - 1)) / POP_MS);
+    return `rgb(${[0, 1, 2].map(i => Math.round(part(NIGHT, i) + (part(FELT_DEEP, i) - part(NIGHT, i)) * look.leave)).join(', ')})`;
 }
 /** 로고 화면에서 로고의 자리. ratio 는 그림의 높이 ÷ 너비. */
 function openingLogo(width, height, ratio) {
@@ -4463,18 +4434,11 @@ function openingLogo(width, height, ratio) {
 }
 //# sourceMappingURL=Opening.js.map
   try { exports.ALONE_MS = ALONE_MS; } catch(e) {}
-  try { exports.RISE_MS = RISE_MS; } catch(e) {}
-  try { exports.POP_MS = POP_MS; } catch(e) {}
-  try { exports.GREEN_MS = GREEN_MS; } catch(e) {}
   try { exports.LEAVE_MS = LEAVE_MS; } catch(e) {}
   try { exports.FOOT = FOOT; } catch(e) {}
   try { exports.smooth = smooth; } catch(e) {}
   try { exports.Opening = Opening; } catch(e) {}
-  try { exports.ground = ground; } catch(e) {}
   try { exports.surroundOf = surroundOf; } catch(e) {}
-  try { exports.TAPS = TAPS; } catch(e) {}
-  try { exports.scatter = scatter; } catch(e) {}
-  try { exports.popOf = popOf; } catch(e) {}
   try { exports.openingLogo = openingLogo; } catch(e) {}
 };
 
@@ -4485,18 +4449,13 @@ var assetUrl = __require('assetUrl').assetUrl;
 var inApp = __require('app/native').inApp;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
-var OLD_ART = __require('game/BoardProfile').OLD_ART;
-var PLAIN_TILES = __require('game/BoardProfile').PLAIN_TILES;
 var WALL = __require('game/BoardProfile').WALL;
 var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
 var pickedOne = __require('character/roster').pickedOne;
 var boardNote = __require('game/levels').boardNote;
 var FOOT = __require('ui/Opening').FOOT;
-var ground = __require('ui/Opening').ground;
 var openingLogo = __require('ui/Opening').openingLogo;
-var popOf = __require('ui/Opening').popOf;
-var scatter = __require('ui/Opening').scatter;
 var computeLayout = __require('ui/Layout').computeLayout;
 var menuHead = __require('ui/Layout').menuHead;
 var menuPicture = __require('ui/Layout').menuPicture;
@@ -4506,6 +4465,7 @@ var FELT_DEEP = __require('ui/paint').FELT_DEEP;
 var GOLD = __require('ui/paint').GOLD;
 var INK = __require('ui/paint').INK;
 var IVORY = __require('ui/paint').IVORY;
+var NIGHT = __require('ui/paint').NIGHT;
 var RED = __require('ui/paint').RED;
 var SOFT = __require('ui/paint').SOFT;
 var TRACK = __require('ui/paint').TRACK;
@@ -4515,10 +4475,6 @@ var paintStar = __require('ui/paint').paintStar;
 var roundRect = __require('ui/paint').roundRect;
 var write = __require('ui/paint').write;
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
-/** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
-const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
-/** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
-const WALLPAPER_MOST = 0.45;
 const number = (n) => n.toLocaleString('en-US');
 /** 2027-01-01 → 1월 1일 */
 const dayName = (day) => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`;
@@ -4534,8 +4490,6 @@ class Renderer {
             face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
         };
         this.logo = new Image();
-        /** 로고 뒤에 패를 놓는 차례. */
-        this.order = [];
         this.door = new Image();
         this.logo.onload = this.logo.onerror = loaded;
         this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
@@ -4883,54 +4837,28 @@ class Renderer {
         this.ctx.drawImage(this.logo, x, y, w, h);
     }
     /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
-    drawOpening({ logo: shown, rise, green, leave }, rs) {
+    drawOpening({ logo: shown, leave }, rs) {
         const { ctx, width, height, logo } = this, rest = 1 - leave;
         ctx.save();
         ctx.globalAlpha = rest;
-        ctx.fillStyle = ground(green);
+        ctx.fillStyle = NIGHT;
         ctx.fillRect(0, 0, width, height);
         if (!shown) {
             ctx.restore();
             return;
         }
-        if (rise > 0)
-            this.drawWallpaper(rise, rest * WALLPAPER_MOST);
-        ctx.globalAlpha = rest;
-        const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
-        mist.addColorStop(0, ground(green, 0));
-        mist.addColorStop(1, ground(green));
-        ctx.fillStyle = mist;
-        ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
         write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
         if (!logo.complete) { /* 아직 읽는 중 */ }
         else if (logo.naturalWidth === 0)
             write(ctx, "Chobocho's ImageMatch", width / 2, (height - FOOT) / 2, Math.min(48, width / 10), GOLD, 'center', 900, width - 24);
         else {
             const from = openingLogo(width, height, logo.naturalHeight / logo.naturalWidth);
-            // 시작 메뉴에는 로고가 있으니 사라지지 않고 그 자리로 간다
-            const home = rs.state === 1 && leave > 0 ? this.menuLogo(rs) : null;
-            if (home)
-                ctx.globalAlpha = 1;
-            const to = home ?? from, at = (a, b) => a + (b - a) * leave;
+            // 시작 메뉴에도 로고가 있으니 사라지지 않고 그 자리로 간다
+            const to = this.menuLogo(rs), at = (a, b) => a + (b - a) * leave;
+            ctx.globalAlpha = 1;
             ctx.drawImage(logo, at(from.x, to.x), at(from.y, to.y), at(from.w, to.w), at(from.h, to.h));
         }
         ctx.restore();
-    }
-    /** 벽돌처럼 반 칸씩 어긋난 자리에 패를 하나씩 놓는다. 언제나 같은 그림, 같은 차례다. */
-    drawWallpaper(rise, alpha) {
-        const { ctx, width, height } = this;
-        const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
-        const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), count = cols * rows;
-        if (this.order.length !== count)
-            this.order = scatter(count);
-        this.order.forEach((place, nth) => {
-            const pop = popOf(rise, nth, count);
-            if (pop === 0)
-                return;
-            const col = place % cols, row = Math.floor(place / cols), size = s * (0.7 + 0.3 * pop), gap = (s - size) / 2;
-            ctx.globalAlpha = alpha * pop;
-            ctx.drawImage(this.assets.getBlockImage(WALLPAPER[(row * 17 + col * 5) % WALLPAPER.length]), col * step - step * (row % 2 ? 0.75 : 0.25) + gap, row * step - s * 0.3 + gap, size, size);
-        });
     }
     drawSettings(rs) {
         this.drawMe({ ...rs, state: 0 }, 'normal');
@@ -5048,8 +4976,6 @@ class Renderer {
 }
 //# sourceMappingURL=Renderer.js.map
   try { exports.RAINBOW = RAINBOW; } catch(e) {}
-  try { exports.WALLPAPER = WALLPAPER; } catch(e) {}
-  try { exports.WALLPAPER_MOST = WALLPAPER_MOST; } catch(e) {}
   try { exports.number = number; } catch(e) {}
   try { exports.dayName = dayName; } catch(e) {}
   try { exports.stageName = stageName; } catch(e) {}

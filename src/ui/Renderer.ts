@@ -1,7 +1,7 @@
 import { AssetGenerator } from './AssetGenerator';
 import { assetUrl } from '../assetUrl';
 import { inApp } from '../app/native';
-import { BoardProfile, GAME_RULES, OLD_ART, PLAIN_TILES, WALL } from '../game/BoardProfile';
+import { BoardProfile, GAME_RULES, WALL } from '../game/BoardProfile';
 import { GameStateValue } from '../game/GameState';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
@@ -13,16 +13,12 @@ import { FaceArt } from '../character/FaceArt';
 import { Mood, Roster, pickedOne } from '../character/roster';
 import { Records } from '../game/Records';
 import { boardNote } from '../game/levels';
-import { FOOT, OpeningLook, ground, openingLogo, popOf, scatter } from './Opening';
+import { FOOT, OpeningLook, openingLogo } from './Opening';
 import { StageScreen } from './StageScreen';
 import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
-import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
+import { FELT, FELT_DEEP, GOLD, INK, IVORY, NIGHT, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
 
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
-/** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
-const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
-/** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
-const WALLPAPER_MOST = 0.45;
 const number = (n: number): string => n.toLocaleString('en-US');
 
 export interface RenderState {
@@ -94,8 +90,6 @@ export class Renderer {
   };
 
   private logo = new Image();
-  /** 로고 뒤에 패를 놓는 차례. */
-  private order: number[] = [];
   private door = new Image();
 
   constructor(display: Display, private people: FaceArt, loaded: () => void, assets?: AssetGenerator) {
@@ -449,51 +443,27 @@ export class Renderer {
   }
 
   /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
-  private drawOpening({ logo: shown, rise, green, leave }: OpeningLook, rs: RenderState): void {
+  private drawOpening({ logo: shown, leave }: OpeningLook, rs: RenderState): void {
     const { ctx, width, height, logo } = this, rest = 1 - leave;
     ctx.save();
     ctx.globalAlpha = rest;
-    ctx.fillStyle = ground(green);
+    ctx.fillStyle = NIGHT;
     ctx.fillRect(0, 0, width, height);
     if (!shown) {
       ctx.restore();
       return;
     }
-    if (rise > 0) this.drawWallpaper(rise, rest * WALLPAPER_MOST);
-    ctx.globalAlpha = rest;
-    const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
-    mist.addColorStop(0, ground(green, 0));
-    mist.addColorStop(1, ground(green));
-    ctx.fillStyle = mist;
-    ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
     write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
     if (!logo.complete) { /* 아직 읽는 중 */ }
     else if (logo.naturalWidth === 0) write(ctx, "Chobocho's ImageMatch", width / 2, (height - FOOT) / 2, Math.min(48, width / 10), GOLD, 'center', 900, width - 24);
     else {
       const from = openingLogo(width, height, logo.naturalHeight / logo.naturalWidth);
-      // 시작 메뉴에는 로고가 있으니 사라지지 않고 그 자리로 간다
-      const home = rs.state === 1 && leave > 0 ? this.menuLogo(rs) : null;
-      if (home) ctx.globalAlpha = 1;
-      const to = home ?? from, at = (a: number, b: number): number => a + (b - a) * leave;
+      // 시작 메뉴에도 로고가 있으니 사라지지 않고 그 자리로 간다
+      const to = this.menuLogo(rs), at = (a: number, b: number): number => a + (b - a) * leave;
+      ctx.globalAlpha = 1;
       ctx.drawImage(logo, at(from.x, to.x), at(from.y, to.y), at(from.w, to.w), at(from.h, to.h));
     }
     ctx.restore();
-  }
-
-  /** 벽돌처럼 반 칸씩 어긋난 자리에 패를 하나씩 놓는다. 언제나 같은 그림, 같은 차례다. */
-  private drawWallpaper(rise: number, alpha: number): void {
-    const { ctx, width, height } = this;
-    const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
-    const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), count = cols * rows;
-    if (this.order.length !== count) this.order = scatter(count);
-    this.order.forEach((place, nth) => {
-      const pop = popOf(rise, nth, count);
-      if (pop === 0) return;
-      const col = place % cols, row = Math.floor(place / cols), size = s * (0.7 + 0.3 * pop), gap = (s - size) / 2;
-      ctx.globalAlpha = alpha * pop;
-      ctx.drawImage(this.assets.getBlockImage(WALLPAPER[(row * 17 + col * 5) % WALLPAPER.length]),
-        col * step - step * (row % 2 ? 0.75 : 0.25) + gap, row * step - s * 0.3 + gap, size, size);
-    });
   }
 
   private drawSettings(rs: RenderState): void {
