@@ -34,16 +34,16 @@ var exitApp = __require('app/native').exitApp;
 var inApp = __require('app/native').inApp;
 var legacyRecord = __require('app/native').legacyRecord;
 var onAppBack = __require('app/native').onAppBack;
+var isOn = __require('app/prefs').isOn;
+var splitBuzz = __require('app/prefs').splitBuzz;
+var turn = __require('app/prefs').turn;
 var SoundManager = __require('audio/SoundManager').SoundManager;
-var AddBox = __require('character/AddBox').AddBox;
 var CharacterScreen = __require('character/CharacterScreen').CharacterScreen;
 var FaceArt = __require('character/FaceArt').FaceArt;
-var add = __require('character/roster').add;
 var firstRoster = __require('character/roster').firstRoster;
 var pick = __require('character/roster').pick;
 var pickedOne = __require('character/roster').pickedOne;
 var readRoster = __require('character/roster').readRoster;
-var remove = __require('character/roster').remove;
 var CanvasDisplay = __require('display/Display').CanvasDisplay;
 var Combo = __require('fx/Combo').Combo;
 var Effects = __require('fx/Effects').Effects;
@@ -67,6 +67,9 @@ var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
 var exitButtons = __require('ui/Layout').exitButtons;
+var settingButtons = __require('ui/Layout').settingButtons;
+var Opening = __require('ui/Opening').Opening;
+var surroundOf = __require('ui/Opening').surroundOf;
 var Renderer = __require('ui/Renderer').Renderer;
 var StageScreen = __require('ui/StageScreen').StageScreen;
 const NOTICE_MS = 2200;
@@ -111,12 +114,18 @@ class App {
         });
         this.roster = firstRoster();
         this.characters = new CharacterScreen();
-        this.addBox = new AddBox();
         this.faces = new FaceArt(() => this.render());
         this.mood = null;
         this.moodTimer = 0;
         /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
         this.asking = false;
+        /** 하던 스테이지를 멈춰 둔 채 첫 화면에 와 있다. */
+        this.home = false;
+        this.configuring = false;
+        /** 켤 때의 로고. 끝나면 null. */
+        this.opening = new Opening(isOn('logo'));
+        /** 그림과 저장된 게임을 다 읽었다. */
+        this.ready = false;
         /** 하던 판에서 물었다. 계속하기를 고르면 바로 이어 한다. */
         this.askedInPlay = false;
         this.frameId = null;
@@ -127,10 +136,11 @@ class App {
         this.renderer = new Renderer(this.display, this.faces, () => this.render());
         this.renderer.setLayout(this.layout);
         this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
-        this.input.blocked = true; // until the saved game is restored
         this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
         this.watchPage();
         onAppBack(() => this.goBack());
+        splitBuzz(this.sound.muted);
+        this.render();
         this.init();
     }
     /** 지금 화면에 있는 게임. */
@@ -174,12 +184,10 @@ class App {
         if (result === 'unreadable' || result === 'unavailable') {
             console.error('Failed to load game:', result);
         }
-        if (this.session.state === GameStateType.PLAY)
-            this.timer.start();
         // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
         if (this.session.state === GameStateType.END)
             this.recordWin();
-        this.input.blocked = false;
+        this.ready = true;
         this.render();
     }
     /** 읽지 못했으면 이번에는 첫 사람으로 하고, 저장된 것은 건드리지 않는다. */
@@ -215,8 +223,10 @@ class App {
     }
     /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
     goBack() {
-        if (this.addBox.cancel())
+        if (this.opening) {
+            this.handleCommand({ type: 'SKIP_LOGO' });
             return 'done';
+        }
         if (this.asking)
             return 'exit';
         if (this.help.isOpen)
@@ -225,20 +235,32 @@ class App {
             this.handleCommand({ type: 'CHARACTER', to: 'close' });
         else if (this.stages.isOpen)
             this.handleCommand({ type: 'STAGES', to: 'close' });
+        else if (this.configuring)
+            this.handleCommand({ type: 'SETTINGS', to: 'close' });
         else if (this.session.state === GameStateType.PLAY)
             this.handleCommand({ type: 'PAUSE' });
         else if (this.daily)
-            this.handleCommand({ type: 'DAILY', to: 'leave' });
+            this.handleCommand({ type: 'HOME' });
         else
             this.handleCommand({ type: 'EXIT', to: 'ask' });
         return 'done';
     }
     view() {
+        // 로고가 있는 동안에는 어디를 눌러도 넘기기다. 저장된 게임을 읽기 전의 입력도 여기서 막힌다
+        if (this.opening) {
+            const skip = { type: 'SKIP_LOGO' };
+            const { width: w, height: h } = this.layout;
+            return { state: GameStateType.NONE, layout: this.layout, buttons: [{ id: 'logo', x: 0, y: 0, w, h, command: skip }], back: skip };
+        }
+        return this.screen();
+    }
+    /** 로고를 걷어 낸 화면. */
+    screen() {
         const { width, height } = this.layout;
         if (this.asking)
-            return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout), back: { type: 'EXIT', to: 'stay' } };
+            return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout, !this.atFirst), back: { type: 'EXIT', to: 'stay' } };
         if (this.characters.isOpen) {
-            return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height, this.roster), back: { type: 'CHARACTER', to: 'close' } };
+            return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height), back: { type: 'CHARACTER', to: 'close' } };
         }
         if (this.help.isOpen) {
             return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
@@ -246,9 +268,15 @@ class App {
         if (this.stages.isOpen) {
             return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
         }
-        const { state } = this.session;
-        return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null) };
+        if (this.configuring) {
+            return { state: GameStateType.NONE, layout: this.layout, buttons: settingButtons(this.layout, { sound: !this.sound.muted, buzz: isOn('buzz'), logo: isOn('logo') }), back: { type: 'SETTINGS', to: 'close' } };
+        }
+        const state = this.going ? GameStateType.IDLE : this.session.state;
+        return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null, this.going) };
     }
+    /** 멈춰 둔 판이 있는 첫 화면. */
+    get going() { return this.home && !this.daily && this.session.state === GameStateType.PAUSE; }
+    get atFirst() { return this.going || (!this.daily && this.session.state === GameStateType.IDLE); }
     get highStage() { return this.main.model.getGameInfo().getHighStage(); }
     handleCommand(cmd) {
         if (cmd.type === 'CURSOR_MOVED') {
@@ -270,10 +298,26 @@ class App {
             this.turnStages(cmd.to);
         }
         else if (cmd.type === 'DAILY') {
-            this.turnDaily(cmd.to);
+            this.openDaily();
+        }
+        else if (cmd.type === 'HOME') {
+            this.goHome();
+        }
+        else if (cmd.type === 'SETTINGS') {
+            this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
+            this.configuring = cmd.to === 'open';
+        }
+        else if (cmd.type === 'TOGGLE') {
+            this.sound.play('click');
+            turn(cmd.what, !isOn(cmd.what));
+            if (cmd.what === 'buzz')
+                this.buzz(40); // 켰으면 떨어서 알린다
         }
         else if (cmd.type === 'EXIT') {
             this.answerExit(cmd.to);
+        }
+        else if (cmd.type === 'SKIP_LOGO') {
+            this.opening?.skip(performance.now());
         }
         else {
             const sound = COMMAND_SOUNDS[cmd.type];
@@ -310,11 +354,25 @@ class App {
             this.stages.turn(to === 'next' ? 1 : -1, this.highStage);
     }
     /** 하던 스테이지는 main 에 그대로 있다. */
-    turnDaily(to) {
-        this.sound.play(to === 'leave' ? 'pause' : 'click');
+    openDaily() {
+        this.sound.play('click');
         const day = dayKey(new Date());
-        this.daily = to === 'leave' ? null : { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
+        this.daily = { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
         this.enter(this.session.state);
+    }
+    /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
+    goHome() {
+        this.sound.play('pause');
+        this.asking = this.askedInPlay = false;
+        if (this.daily) {
+            this.daily = null;
+            this.enter(this.session.state);
+        }
+        else if (this.session.state === GameStateType.END)
+            this.handleEvents(this.session.dispatch({ type: 'WIN_CONTINUE' }));
+        else if (this.session.state === GameStateType.GAMEOVER)
+            this.handleEvents(this.session.dispatch({ type: 'TRY_AGAIN' }));
+        this.home = true;
     }
     turnHelp(to) {
         const { width, height } = this.layout;
@@ -336,26 +394,13 @@ class App {
             this.help.go(to);
     }
     changeCharacter(cmd) {
-        const erase = cmd.to === 'remove' && this.characters.armed;
         this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
-        this.characters.armed = cmd.to === 'remove' && !erase;
-        if (cmd.to === 'open')
-            this.characters.open();
-        else if (cmd.to === 'close')
-            this.characters.close();
-        else if (cmd.to === 'pick')
+        if (cmd.to === 'pick')
             this.setRoster(pick(this.roster, cmd.id));
-        else if (erase)
-            this.setRoster(remove(this.roster, this.roster.picked));
-        else if (cmd.to === 'add') {
-            this.input.blocked = true; // the keys belong to the box now
-            this.addBox.open((made) => {
-                this.input.blocked = false;
-                if (made)
-                    this.setRoster(add(this.roster, made.name, made.picture));
-                this.render();
-            });
-        }
+        else if (cmd.to === 'open')
+            this.characters.open();
+        else
+            this.characters.close();
     }
     setRoster(next) {
         if (next === this.roster)
@@ -422,6 +467,7 @@ class App {
     }
     enter(state) {
         const now = performance.now();
+        this.home = false;
         if (state === GameStateType.PLAY)
             this.timer.start();
         else
@@ -521,7 +567,7 @@ class App {
             this.display.shake(amp, ms, punch);
     }
     buzz(ms) {
-        if (!this.sound.muted)
+        if (isOn('buzz'))
             buzz(ms);
     }
     render() {
@@ -530,9 +576,16 @@ class App {
         this.frameId = requestAnimationFrame(() => {
             this.frameId = null;
             const now = performance.now();
+            const opening = this.opening?.look(now, this.renderer.logoSettled, this.ready) ?? null;
+            if (this.opening && !opening) {
+                this.opening = null;
+                if (this.session.state === GameStateType.PLAY)
+                    this.timer.start();
+            }
+            this.display.surround(surroundOf(opening));
             const moving = this.fx.update(now);
             const game = this.session.model;
-            const { state, buttons } = this.view();
+            const { state, buttons } = this.screen();
             this.renderer.render({
                 board: this.shownBoard ?? game.getBoard().getBoard(),
                 boardWidth: BoardProfile.boardWidth,
@@ -564,8 +617,11 @@ class App {
                 mood: this.mood ?? (game.getTime() <= WORRY_TIME ? 'sad' : 'normal'),
                 characters: this.characters.isOpen ? this.characters : null,
                 asking: this.asking,
+                settings: this.configuring,
+                going: this.going,
+                opening,
             });
-            if (moving)
+            if (moving || opening)
                 this.render();
         });
     }
@@ -655,6 +711,24 @@ function legacyRecord(hash) {
   try { exports.exitApp = exitApp; } catch(e) {}
   try { exports.onAppBack = onAppBack; } catch(e) {}
   try { exports.legacyRecord = legacyRecord; } catch(e) {}
+};
+
+// --- app/prefs.js ---
+__modules['app/prefs'] = function(exports) {
+const KEYS = { buzz: 'imagematch_vibration', logo: 'imagematch_logo' };
+/** 처음에는 켜져 있다. */
+const isOn = (p) => localStorage.getItem(KEYS[p]) !== 'off';
+const turn = (p, on) => localStorage.setItem(KEYS[p], on ? 'on' : 'off');
+/** 1.2.1 까지는 소리를 끄면 진동도 꺼졌다. 그렇게 쓰던 사람의 진동이 갑자기 켜지지 않게 처음 한 번만 소리를 따른다. */
+function splitBuzz(muted) {
+    if (localStorage.getItem(KEYS.buzz) === null)
+        turn('buzz', !muted);
+}
+//# sourceMappingURL=prefs.js.map
+  try { exports.KEYS = KEYS; } catch(e) {}
+  try { exports.isOn = isOn; } catch(e) {}
+  try { exports.turn = turn; } catch(e) {}
+  try { exports.splitBuzz = splitBuzz; } catch(e) {}
 };
 
 // --- audio/SoundManager.js ---
@@ -807,266 +881,6 @@ function assetUrl(path) {
   try { exports.assetUrl = assetUrl; } catch(e) {}
 };
 
-// --- character/AddBox.js ---
-__modules['character/AddBox'] = function(exports) {
-// 사진과 이름을 받아 새 캐릭터를 만드는 창.
-// 캔버스에는 글자판도 한글 조합도 파일 고르기도 없으므로 이 창만 DOM 으로 띄운다. 닫으면 지운다.
-// 사진은 이 기기 안에서 줄여 저장할 뿐 어디에도 보내지 않는다.
-var NAME_MAX = __require('character/roster').NAME_MAX;
-var cleanName = __require('character/roster').cleanName;
-/** 저장하는 그림의 한 변(px). */
-const SIZE = 256;
-const ZOOM_MAX = 4;
-const CSS = `
-.addbox{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;background:rgba(4,20,16,.78);touch-action:manipulation;
-  padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
-  font-family:"Pretendard","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;color:#20233f}
-.addbox form{width:min(340px,100%);max-height:100%;overflow:auto;background:#f4efe2;border-radius:18px;border-bottom:6px solid #b9ad8c;padding:16px;display:grid;gap:10px;justify-items:center}
-.addbox h2{font-size:20px;font-weight:900}
-.addbox canvas{display:block;position:static;width:min(180px,42vh);height:auto;aspect-ratio:1;border-radius:50%;background:#dcd5c0;touch-action:none;cursor:grab;outline-offset:3px}
-.addbox p{white-space:pre-line;font-size:13px;line-height:1.45;text-align:center;color:#4a4f6b}
-.addbox p.bad{color:#b3261e;font-weight:700}
-.addbox input[type=range]{width:180px;accent-color:#17745d}
-.addbox input[type=text]{width:100%;min-height:46px;font:inherit;font-size:17px;padding:8px 12px;border:2px solid #b9ad8c;border-radius:10px;background:#fff;color:inherit;user-select:text;-webkit-user-select:text}
-.addbox button{min-height:46px;font:inherit;font-size:16px;font-weight:800;border:0;border-radius:12px;padding:0 16px;background:#dcd5c0;color:inherit;cursor:pointer}
-.addbox button.main{background:#ffd23c}
-.addbox button:disabled{opacity:.45}
-.addbox :focus-visible{outline:3px solid #17745d}
-.addbox .row{display:flex;gap:10px;width:100%}.addbox .row button{flex:1}
-.addbox input[type=file]{display:none}
-@media (max-height:480px) and (min-width:520px){
-  .addbox form{width:min(600px,100%);grid-template-columns:180px 1fr;padding:12px 16px;gap:8px 18px}
-  .addbox form>*{grid-column:2}
-  .addbox .photo{grid-column:1;grid-row:1/span 5}
-}
-.addbox .photo{display:grid;gap:8px;justify-items:center}`;
-function make(tag, props = {}, ...children) {
-    const el = Object.assign(document.createElement(tag), props);
-    el.append(...children);
-    return el;
-}
-class AddBox {
-    constructor() {
-        this.root = null;
-        this.done = null;
-    }
-    get isOpen() { return this.root !== null; }
-    /** done 은 만든 것을 받는다. 그만두면 null. */
-    open(done) {
-        if (this.root)
-            return;
-        this.done = done;
-        let photo = null;
-        // 사진의 가운데에서 벗어난 만큼(사진의 화소)과 키운 배율
-        let dx = 0, dy = 0, zoom = 1;
-        const view = make('canvas', { width: SIZE, height: SIZE });
-        view.setAttribute('role', 'img');
-        view.setAttribute('aria-label', '사진 미리 보기');
-        const file = make('input', { type: 'file', accept: 'image/*' });
-        const choose = make('button', { type: 'button', textContent: '사진 고르기' });
-        const slider = make('input', { type: 'range', min: '1', max: String(ZOOM_MAX), step: '0.01', value: '1', disabled: true });
-        slider.setAttribute('aria-label', '사진 크기');
-        const name = make('input', { type: 'text', placeholder: `이름 (${NAME_MAX}자까지)`, autocomplete: 'off', spellcheck: false });
-        name.setAttribute('aria-label', '이름');
-        name.setAttribute('enterkeyhint', 'done');
-        const note = make('p', { textContent: '사진은 이 기기에만 저장돼요.' });
-        note.setAttribute('aria-live', 'polite');
-        const cancel = make('button', { type: 'button', textContent: '취소' });
-        const ok = make('button', { type: 'submit', textContent: '추가', className: 'main', disabled: true });
-        const form = make('form', { noValidate: true }, make('h2', { textContent: '캐릭터 추가' }), make('div', { className: 'photo' }, view, slider), choose, file, name, note, make('div', { className: 'row' }, cancel, ok));
-        const root = make('div', { className: 'addbox' }, make('style', { textContent: CSS }), form);
-        root.setAttribute('role', 'dialog');
-        root.setAttribute('aria-modal', 'true');
-        root.setAttribute('aria-label', '캐릭터 추가');
-        const ctx = view.getContext('2d');
-        ctx.imageSmoothingQuality = 'high';
-        const say = (text, bad = false) => { note.textContent = text; note.className = bad ? 'bad' : ''; };
-        const paint = () => {
-            ctx.clearRect(0, 0, SIZE, SIZE);
-            if (photo) {
-                const side = Math.min(photo.naturalWidth, photo.naturalHeight) / zoom;
-                const mx = (photo.naturalWidth - side) / 2, my = (photo.naturalHeight - side) / 2;
-                dx = Math.max(-mx, Math.min(mx, dx));
-                dy = Math.max(-my, Math.min(my, dy));
-                ctx.fillStyle = '#fff'; // a see-through picture gets a white ground
-                ctx.fillRect(0, 0, SIZE, SIZE);
-                ctx.drawImage(photo, mx + dx, my + dy, side, side, 0, 0, SIZE, SIZE);
-            }
-            ok.disabled = !photo || !cleanName(name.value);
-        };
-        choose.onclick = () => file.click();
-        file.onchange = () => {
-            const f = file.files?.[0];
-            file.value = ''; // picking the same file again must count
-            if (!f)
-                return;
-            const url = URL.createObjectURL(f);
-            const img = new Image();
-            img.onload = () => {
-                URL.revokeObjectURL(url);
-                photo = img;
-                dx = dy = 0;
-                zoom = 1;
-                slider.value = '1';
-                slider.disabled = false;
-                say('사진을 끌어 얼굴을 가운데로 맞추세요.\n사진은 이 기기에만 저장돼요.');
-                paint();
-            };
-            img.onerror = () => { URL.revokeObjectURL(url); say('이 파일은 그림으로 읽을 수 없어요.', true); };
-            img.src = url;
-        };
-        slider.oninput = () => { zoom = Number(slider.value); paint(); };
-        let held = null;
-        view.onpointerdown = (e) => {
-            if (!photo) {
-                file.click();
-                return;
-            }
-            held = { id: e.pointerId, x: e.clientX, y: e.clientY };
-            view.setPointerCapture(e.pointerId);
-        };
-        view.onpointermove = (e) => {
-            if (!photo || held?.id !== e.pointerId)
-                return;
-            const k = Math.min(photo.naturalWidth, photo.naturalHeight) / zoom / view.clientWidth;
-            dx -= (e.clientX - held.x) * k;
-            dy -= (e.clientY - held.y) * k;
-            held = { id: e.pointerId, x: e.clientX, y: e.clientY };
-            paint();
-        };
-        view.onpointerup = view.onpointercancel = () => { held = null; };
-        name.oninput = paint;
-        form.onsubmit = (e) => {
-            e.preventDefault();
-            if (!photo || !cleanName(name.value)) {
-                say(photo ? '이름을 적어 주세요.' : '사진을 먼저 골라 주세요.', true);
-                return;
-            }
-            // A browser that cannot write WebP gives a PNG, which is stored just the same
-            this.finish({ name: cleanName(name.value), picture: view.toDataURL('image/webp', 0.88) });
-        };
-        cancel.onclick = () => this.cancel();
-        root.onkeydown = (e) => {
-            e.stopPropagation(); // the game's keys must not hear the typing
-            if (e.isComposing)
-                return;
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                this.cancel();
-            }
-        };
-        this.root = root;
-        document.body.append(root);
-        paint();
-        choose.focus({ preventScroll: true });
-    }
-    /** 열려 있었으면 닫고 true. */
-    cancel() {
-        if (!this.root)
-            return false;
-        this.finish(null);
-        return true;
-    }
-    finish(result) {
-        this.root?.remove();
-        this.root = null;
-        const done = this.done;
-        this.done = null;
-        done?.(result);
-    }
-}
-//# sourceMappingURL=AddBox.js.map
-  try { exports.SIZE = SIZE; } catch(e) {}
-  try { exports.ZOOM_MAX = ZOOM_MAX; } catch(e) {}
-  try { exports.CSS = CSS; } catch(e) {}
-  try { exports.make = make; } catch(e) {}
-  try { exports.AddBox = AddBox; } catch(e) {}
-};
-
-// --- character/roster.js ---
-__modules['character/roster'] = function(exports) {
-// 내 캐릭터: 열 사람 가운데 고르거나, 사진과 이름으로 새로 더한다.
-// 여기에는 규칙만 있다. 그리기는 CharacterScreen, 사진을 받는 창은 AddBox, 저장은 GameStorage 가 한다.
-const MOODS = ['normal', 'happy', 'sad'];
-/** 처음부터 있는 사람. id 는 저장과 그림 파일의 이름에 쓰이므로 바꾸지 않는다. 새 사람은 끝에 더한다. */
-const BUILT_IN = [
-    { id: 'bohee', name: '보희' }, { id: 'jihee', name: '지희' }, { id: 'younghee', name: '영희' }, { id: 'cheolsu', name: '철수' },
-    { id: 'dongsu', name: '동수' }, { id: 'seunghwa', name: '승화' }, { id: 'chaewon', name: '채원' }, { id: 'doyun', name: '도윤' },
-    { id: 'jia', name: '지아' }, { id: 'seojun', name: '서준' },
-];
-const NAME_MAX = 8;
-const ADDED_MAX = 6;
-/** 줄여서 저장한 그림은 수십 KB 다. 이보다 크면 우리가 만든 것이 아니다. */
-const PICTURE_MAX = 400000;
-const PICTURE = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+$/;
-const isObject = (v) => typeof v === 'object' && v !== null;
-/** 빈칸을 하나로, 제어 문자와 글의 방향을 바꾸는 문자는 빼고, 눈에 보이는 글자로 여덟 자. */
-function cleanName(v) {
-    if (typeof v !== 'string')
-        return '';
-    const text = v.replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Co}\p{Cs}\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\ufeff]/gu, '').trim();
-    return Array.from(new Intl.Segmenter('ko', { granularity: 'grapheme' }).segment(text), s => s.segment).slice(0, NAME_MAX).join('').trim();
-}
-const firstRoster = () => ({ picked: BUILT_IN[0].id, added: [] });
-/** 저장에서 읽은 것을 다듬는다. 알 수 없는 것은 버리고, 고른 사람이 없으면 첫 사람으로 한다. */
-function readRoster(v) {
-    if (!isObject(v))
-        return firstRoster();
-    const added = [];
-    for (const c of Array.isArray(v.added) ? v.added : []) {
-        if (!isObject(c) || typeof c.id !== 'string' || !/^my-\d+$/.test(c.id) || added.some(o => o.id === c.id))
-            continue;
-        const name = cleanName(c.name);
-        if (!name || typeof c.picture !== 'string' || c.picture.length > PICTURE_MAX || !PICTURE.test(c.picture))
-            continue;
-        if (added.length < ADDED_MAX)
-            added.push({ id: c.id, name, picture: c.picture });
-    }
-    const r = { picked: BUILT_IN[0].id, added };
-    return typeof v.picked === 'string' ? pick(r, v.picked) : r;
-}
-const everyone = (r) => [...BUILT_IN, ...r.added];
-const isAdded = (id) => id.startsWith('my-');
-const canAdd = (r) => r.added.length < ADDED_MAX;
-const pickedOne = (r) => everyone(r).find(c => c.id === r.picked) ?? BUILT_IN[0];
-/** 없는 사람을 고르면 그대로다. */
-function pick(r, id) {
-    return everyone(r).some(c => c.id === id) ? { ...r, picked: id } : r;
-}
-/** 새 사람을 더하고 바로 고른다. 자리나 이름이나 그림이 없으면 그대로다. */
-function add(r, name, picture) {
-    const clean = cleanName(name);
-    if (!canAdd(r) || !clean || picture.length > PICTURE_MAX || !PICTURE.test(picture))
-        return r;
-    const id = `my-${Math.max(0, ...r.added.map(c => Number(c.id.slice(3)))) + 1}`;
-    return { picked: id, added: [...r.added, { id, name: clean, picture }] };
-}
-/** 더한 사람만 지울 수 있다. 고른 사람을 지우면 첫 사람으로 돌아간다. */
-function remove(r, id) {
-    if (!r.added.some(c => c.id === id))
-        return r;
-    return { picked: r.picked === id ? BUILT_IN[0].id : r.picked, added: r.added.filter(c => c.id !== id) };
-}
-//# sourceMappingURL=roster.js.map
-  try { exports.MOODS = MOODS; } catch(e) {}
-  try { exports.BUILT_IN = BUILT_IN; } catch(e) {}
-  try { exports.NAME_MAX = NAME_MAX; } catch(e) {}
-  try { exports.ADDED_MAX = ADDED_MAX; } catch(e) {}
-  try { exports.PICTURE_MAX = PICTURE_MAX; } catch(e) {}
-  try { exports.PICTURE = PICTURE; } catch(e) {}
-  try { exports.isObject = isObject; } catch(e) {}
-  try { exports.cleanName = cleanName; } catch(e) {}
-  try { exports.firstRoster = firstRoster; } catch(e) {}
-  try { exports.readRoster = readRoster; } catch(e) {}
-  try { exports.everyone = everyone; } catch(e) {}
-  try { exports.isAdded = isAdded; } catch(e) {}
-  try { exports.canAdd = canAdd; } catch(e) {}
-  try { exports.pickedOne = pickedOne; } catch(e) {}
-  try { exports.pick = pick; } catch(e) {}
-  try { exports.add = add; } catch(e) {}
-  try { exports.remove = remove; } catch(e) {}
-};
-
 // --- character/CharacterScreen.js ---
 __modules['character/CharacterScreen'] = function(exports) {
 var FELT = __require('ui/paint').FELT;
@@ -1077,41 +891,25 @@ var SOFT = __require('ui/paint').SOFT;
 var paintKey = __require('ui/paint').paintKey;
 var roundRect = __require('ui/paint').roundRect;
 var write = __require('ui/paint').write;
-var ADDED_MAX = __require('character/roster').ADDED_MAX;
-var canAdd = __require('character/roster').canAdd;
-var everyone = __require('character/roster').everyone;
-var isAdded = __require('character/roster').isAdded;
+var PEOPLE = __require('character/roster').PEOPLE;
 var pickedOne = __require('character/roster').pickedOne;
 const GAP = 10;
 class CharacterScreen {
     constructor() {
         this.isOpen = false;
-        /** 지우기를 한 번 눌렀다. 한 번 더 눌러야 지운다. */
-        this.armed = false;
     }
-    open() { this.isOpen = true; this.armed = false; }
-    close() { this.isOpen = false; this.armed = false; }
-    buttons(w, h, r) {
-        const people = everyone(r);
-        const g = this.grid(w, h, people.length + (canAdd(r) ? 1 : 0));
+    open() { this.isOpen = true; }
+    close() { this.isOpen = false; }
+    buttons(w, h) {
+        const g = this.grid(w, h, PEOPLE.length);
         const at = (i) => ({
             x: g.x + (i % g.cols) * g.stepX, y: g.y + Math.floor(i / g.cols) * g.stepY, w: g.cell, h: g.cell + g.label,
         });
-        const list = people.map((c, i) => ({
+        const list = PEOPLE.map((c, i) => ({
             id: `char-${c.id}`, text: c.name, command: { type: 'CHARACTER', to: 'pick', id: c.id }, ...at(i),
         }));
-        if (canAdd(r))
-            list.push({ id: 'char-add', text: '추가', command: { type: 'CHARACTER', to: 'add' }, ...at(people.length) });
-        const foot = this.foot(w, h);
-        const erasable = isAdded(r.picked);
-        const bw = Math.min((foot.w - GAP) / 2, 260);
-        const close = { id: 'char-close', text: '확인', command: { type: 'CHARACTER', to: 'close' }, primary: true, x: (w - bw) / 2, y: foot.y, w: bw, h: foot.h };
-        if (erasable) {
-            const left = (w - bw * 2 - GAP) / 2;
-            list.push({ id: 'char-remove', text: this.armed ? '정말 지우기' : '지우기', command: { type: 'CHARACTER', to: 'remove' }, x: left, y: foot.y, w: bw, h: foot.h });
-            close.x = left + bw + GAP;
-        }
-        list.push(close);
+        const foot = this.foot(w, h), bw = Math.min((foot.w - GAP) / 2, 260);
+        list.push({ id: 'char-close', text: '확인', command: { type: 'CHARACTER', to: 'close' }, primary: true, x: (w - bw) / 2, y: foot.y, w: bw, h: foot.h });
         return list;
     }
     draw(ctx, w, h, r, buttons, faces, pressed) {
@@ -1119,18 +917,16 @@ class CharacterScreen {
         const me = pickedOne(r);
         const title = low ? 22 : Math.min(30, w * 0.07);
         write(ctx, '내 캐릭터', w / 2, low ? 22 : this.head(h) * 0.38, title, IVORY, 'center', 900, w - 24);
-        write(ctx, `${me.name} · 사진으로 ${ADDED_MAX}명까지 더할 수 있어요`, w / 2, low ? 45 : this.head(h) * 0.74, low ? 12 : 14, SOFT, 'center', 600, w - 24);
-        const people = new Map(everyone(r).map(c => [`char-${c.id}`, c]));
+        write(ctx, `지금 고른 사람: ${me.name}`, w / 2, low ? 45 : this.head(h) * 0.74, low ? 12 : 14, SOFT, 'center', 600, w - 24);
+        const people = new Map(PEOPLE.map(c => [`char-${c.id}`, c]));
         for (const b of buttons) {
             const c = people.get(b.id);
             if (c)
                 this.drawOne(ctx, b, c, c.id === r.picked, faces);
-            else if (b.id === 'char-add')
-                this.drawAdd(ctx, b);
             else {
                 const down = pressed !== null && pressed.x === b.x && pressed.y === b.y;
                 const cy = paintKey(ctx, b.x, b.y, b.w, b.h, !!b.primary, down);
-                write(ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, b.id === 'char-remove' && this.armed ? '#c62828' : INK, 'center', 800, b.w * 0.9);
+                write(ctx, b.text ?? '', b.x + b.w / 2, cy + 1, b.h * 0.38, INK, 'center', 800, b.w * 0.9);
             }
         }
     }
@@ -1142,28 +938,6 @@ class CharacterScreen {
         }
         faces.draw(ctx, c, picked ? 'happy' : 'normal', b.x + b.w * 0.04, b.y + b.w * 0.04, b.w * 0.92, picked);
         write(ctx, b.text ?? '', b.x + b.w / 2, b.y + b.w + (b.h - b.w) * 0.42, (b.h - b.w) * 0.68, picked ? GOLD : IVORY, 'center', picked ? 800 : 600, b.w);
-    }
-    drawAdd(ctx, b) {
-        const x = b.x + b.w / 2, y = b.y + b.w / 2, s = b.w * 0.17;
-        ctx.save();
-        ctx.strokeStyle = SOFT;
-        ctx.lineCap = 'round';
-        ctx.lineWidth = Math.max(2, b.w * 0.03);
-        ctx.setLineDash([b.w * 0.09, b.w * 0.09]);
-        ctx.beginPath();
-        ctx.arc(x, y, b.w * 0.44, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-        ctx.lineWidth = Math.max(3, b.w * 0.07);
-        ctx.strokeStyle = GOLD;
-        ctx.beginPath();
-        ctx.moveTo(x - s, y);
-        ctx.lineTo(x + s, y);
-        ctx.moveTo(x, y - s);
-        ctx.lineTo(x, y + s);
-        ctx.stroke();
-        ctx.restore();
-        write(ctx, b.text ?? '', x, b.y + b.w + (b.h - b.w) * 0.42, (b.h - b.w) * 0.68, GOLD, 'center', 700, b.w);
     }
     head(h) { return h < 480 ? 60 : Math.min(120, Math.max(84, h * 0.13)); }
     foot(w, h) {
@@ -1401,6 +1175,35 @@ function paintIcon(ctx, icon, x, y, s) {
   try { exports.paintIcon = paintIcon; } catch(e) {}
 };
 
+// --- character/roster.js ---
+__modules['character/roster'] = function(exports) {
+// 내 캐릭터: 열 사람 가운데 고른다.
+// 여기에는 규칙만 있다. 그리기는 CharacterScreen, 저장은 GameStorage 가 한다.
+const MOODS = ['normal', 'happy', 'sad'];
+/** id 는 저장과 그림 파일의 이름에 쓰이므로 바꾸지 않는다. 새 사람은 끝에 더한다. */
+const PEOPLE = [
+    { id: 'bohee', name: '보희' }, { id: 'jihee', name: '지희' }, { id: 'younghee', name: '영희' }, { id: 'cheolsu', name: '철수' },
+    { id: 'dongsu', name: '동수' }, { id: 'seunghwa', name: '승화' }, { id: 'chaewon', name: '채원' }, { id: 'doyun', name: '도윤' },
+    { id: 'jia', name: '지아' }, { id: 'seojun', name: '서준' },
+];
+const firstRoster = () => ({ picked: PEOPLE[0].id });
+/** 저장에서 읽은 것을 다듬는다. 고른 사람이 없으면 첫 사람으로 한다(1.2.1 까지는 사진으로 더한 사람이 있었다). */
+function readRoster(v) {
+    const picked = typeof v === 'object' && v !== null ? v.picked : null;
+    return typeof picked === 'string' ? pick(firstRoster(), picked) : firstRoster();
+}
+const pickedOne = (r) => PEOPLE.find(c => c.id === r.picked) ?? PEOPLE[0];
+/** 없는 사람을 고르면 그대로다. */
+const pick = (r, id) => (PEOPLE.some(c => c.id === id) ? { picked: id } : r);
+//# sourceMappingURL=roster.js.map
+  try { exports.MOODS = MOODS; } catch(e) {}
+  try { exports.PEOPLE = PEOPLE; } catch(e) {}
+  try { exports.firstRoster = firstRoster; } catch(e) {}
+  try { exports.readRoster = readRoster; } catch(e) {}
+  try { exports.pickedOne = pickedOne; } catch(e) {}
+  try { exports.pick = pick; } catch(e) {}
+};
+
 // --- character/FaceArt.js ---
 __modules['character/FaceArt'] = function(exports) {
 // 얼굴 그림을 읽고 동그랗게 그린다. 그림을 아직 못 읽었으면 이름의 첫 글자를 그린다.
@@ -1442,7 +1245,7 @@ class FaceArt {
         ctx.restore();
     }
     image(c, mood) {
-        const src = c.picture ?? assetUrl(`assets/characters/${c.id}_${mood}.webp`);
+        const src = assetUrl(`assets/characters/${c.id}_${mood}.webp`);
         let img = this.images.get(src);
         if (!img) {
             img = new Image();
@@ -1464,6 +1267,7 @@ class CanvasDisplay {
     constructor(canvas) {
         this.width = 0;
         this.height = 0;
+        this.around = '';
         this.shaking = null;
         this.surface = canvas;
         this.ctx = canvas.getContext('2d');
@@ -1486,6 +1290,12 @@ class CanvasDisplay {
         this.ctx.scale(dpr, dpr);
         this.ctx.imageSmoothingEnabled = true;
         this.ctx.imageSmoothingQuality = 'high';
+    }
+    surround(color) {
+        if (this.around === color)
+            return;
+        this.around = color;
+        document.body.style.background = color;
     }
     toLocal(clientX, clientY) {
         const rect = this.surface.getBoundingClientRect();
@@ -1726,7 +1536,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.2.1',
+    versionName: '1.2.2',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -3422,7 +3232,6 @@ __modules['help/pages'] = function(exports) {
 // ── 말풍선 도움말 ─────────────────────────────────────────────────────────
 // 처음 하는 지희가 묻고 보희가 알려 준다. 도움말은 데이터다: 쪽마다 한마디(say), 그림 줄(row), 표(table)가 차례로 있다.
 // 배치와 그리기는 HelpBook.ts 가 한다. 숫자는 게임의 상수에서 가져오고, ○/✕ 는 진짜 규칙으로 확인한다(Help.test.ts).
-var ADDED_MAX = __require('character/roster').ADDED_MAX;
 var COMBO_MS = __require('fx/Combo').COMBO_MS;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var R = __require('game/BoardProfile').GAME_RULES;
@@ -3514,7 +3323,7 @@ const HELP_PAGES = [
     { title: '쉬었다 하기', blocks: [
             say('jihee_ask', '하다가 전화가 오면 어떡해?'),
             row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
-            say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 나가면 돼.'),
+            say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 첫 화면에 가거나 나갈 수 있어.'),
             table(['한 번 더', '그 스테이지를 처음부터'], ['새 게임', '1 스테이지부터'], ['스테이지', '지나온 스테이지 고르기']),
             say('bohee_happy', `${COMBO_MS / 1000}초 안에 이어서 맞히면 콤보야! 점수는 그대로지만 소리가 점점 신나져.`),
         ] },
@@ -3526,13 +3335,12 @@ const HELP_PAGES = [
     { title: '내 캐릭터', blocks: [
             say('jihee_ask', '게임 화면에 있는 얼굴은 바꿀 수 있어?'),
             say('bohee_tip', '응! 시작 화면에서 캐릭터를 누르면 열 명 가운데 고를 수 있어. 맞히면 웃고, 틀리면 슬퍼해.'),
-            say('jihee_wow', '우리 가족 얼굴로도 하고 싶어!'),
-            say('bohee_happy', `추가를 누르고 사진과 이름을 넣으면 돼. ${ADDED_MAX}명까지 더할 수 있어.`),
-            say('bohee_book', '사진은 이 기기에만 저장돼. 다른 데로 보내지 않아.'),
+            say('jihee_wow', '우와, 나도 있네!'),
+            say('bohee_happy', '그럼! 나도 있으니까 마음에 드는 사람으로 골라 봐.'),
         ] },
     { title: '소리와 그림', blocks: [
             say('jihee_ask', '소리를 끄고 싶으면?'),
-            say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
+            say('bohee_tip', '스피커 단추를 눌러. 첫 화면의 설정에서는 소리와 진동, 켤 때 나오는 로고를 하나씩 끌 수 있어.'),
             say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
             say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
             say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고, 과일이나 동물 같은 그림 타일은 AI로 그렸어. 효과음은 gamemaker라는 프로그램으로 만들었고.'),
@@ -3777,13 +3585,28 @@ const rowsOf = (buttons) => new Set(buttons.filter(b => b.id !== 'exit').map(b =
 const menuHead = (state, l, buttons) => menu(state, l, rowsOf(buttons)).head;
 /** 메뉴 화면의 그림 자리. */
 const menuPicture = (state, l, buttons) => menu(state, l, rowsOf(buttons)).picture;
-/** 앱을 닫을지 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. */
-function exitButtons(l) {
-    const { at } = menu(GameStateType.NONE, l, 2);
-    return [
-        { id: 'exit-stay', text: '계속하기', command: { type: 'EXIT', to: 'stay' }, primary: true, ...at(0) },
-        { id: 'exit-leave', text: '종료', command: { type: 'EXIT', to: 'leave' }, ...at(1) },
-    ];
+/** 한 줄에 하나씩 놓은 단추. */
+function column(l, list, primary) {
+    const { at } = menu(GameStateType.NONE, l, list.length);
+    return list.map(([id, text, command], i) => ({ id, text, command, primary: id === primary, ...at(i) }));
+}
+/** 문 단추를 누르면 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. home 은 첫 화면이 아닌 데서 물었는가. */
+function exitButtons(l, home) {
+    return column(l, [
+        ['exit-stay', '계속하기', { type: 'EXIT', to: 'stay' }],
+        ...(home ? [['exit-home', '첫 화면으로', { type: 'HOME' }]] : []),
+        ['exit-leave', '종료', { type: 'EXIT', to: 'leave' }],
+    ], 'exit-stay');
+}
+/** 설정 화면의 단추. */
+function settingButtons(l, on) {
+    const word = (v) => (v ? '켬' : '끔');
+    return column(l, [
+        ['mute', `소리: ${word(on.sound)}`, { type: 'MUTE_TOGGLE' }],
+        ['set-buzz', `진동: ${word(on.buzz)}`, { type: 'TOGGLE', what: 'buzz' }],
+        ['set-logo', `시작할 때 로고: ${word(on.logo)}`, { type: 'TOGGLE', what: 'logo' }],
+        ['settings-close', '닫기', { type: 'SETTINGS', to: 'close' }],
+    ], 'settings-close');
 }
 /** 게임 중에 내 캐릭터가 지켜보는 자리. */
 function playFace(l) {
@@ -3793,26 +3616,26 @@ function playFace(l) {
     const s = Math.min(bs * 1.9, info.w);
     return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
-/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가. */
-function buttonsFor(state, l, daily = false) {
+/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가, going 은 하던 판을 멈춰 두고 첫 화면에 왔는가. */
+function buttonsFor(state, l, daily = false, going = false) {
     const { door } = l;
     const exit = door ? [{ id: 'exit', command: { type: 'EXIT', to: 'ask' }, ...door, hit: { x: door.x - 6, y: door.y - 6, w: door.w + 12, h: door.h + 12 } }] : [];
-    return [...screenButtons(state, l, daily), ...exit];
+    return [...screenButtons(state, l, daily, going), ...exit];
 }
-function screenButtons(state, l, daily) {
+function screenButtons(state, l, daily, going) {
     if (state === GameStateType.PLAY)
         return playButtons(l);
     const start = ['start', '시작', { type: 'PLAY' }], resume = ['resume', '이어 하기', { type: 'RESUME' }];
     const retry = ['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], again = ['again', '다시 하기', { type: 'TRY_AGAIN' }];
-    const leave = ['leave', '처음 화면', { type: 'DAILY', to: 'leave' }], help = ['help', '도움말', { type: 'HELP', to: 'open' }];
+    const leave = ['leave', '첫 화면', { type: 'HOME' }], help = ['help', '도움말', { type: 'HELP', to: 'open' }];
     const stages = ['stages', '스테이지', { type: 'STAGES', to: 'open' }], fresh = ['newgame', '새 게임', { type: 'NEW_GAME' }];
     const { PAUSE, END, GAMEOVER } = GameStateType;
     const rows = daily
         ? (state === PAUSE ? [[resume], [leave]] : state === END ? [[leave], [again]] : state === GAMEOVER ? [[retry], [leave]] : [[start], [leave]])
-        : state === PAUSE ? [[resume], [stages, fresh], [help]]
+        : state === PAUSE ? [[resume], [stages, fresh], [help, leave]]
             : state === END ? [[['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]], [again]]
                 : state === GAMEOVER ? [[retry], [stages, fresh], [help]]
-                    : [[start], [['daily', '오늘의 퍼즐', { type: 'DAILY', to: 'open' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], help]];
+                    : [[going ? resume : start], [['daily', '오늘의 퍼즐', { type: 'DAILY' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], ['settings', '설정', { type: 'SETTINGS', to: 'open' }]], [help]];
     const { at } = menu(state, l, rows.length);
     return rows.flatMap((row, i) => row.map(([id, text, command], j) => ({
         id, text, command, primary: i === 0, ...at(i, j, row.length),
@@ -3846,7 +3669,9 @@ function playButtons(l) {
   try { exports.rowsOf = rowsOf; } catch(e) {}
   try { exports.menuHead = menuHead; } catch(e) {}
   try { exports.menuPicture = menuPicture; } catch(e) {}
+  try { exports.column = column; } catch(e) {}
   try { exports.exitButtons = exitButtons; } catch(e) {}
+  try { exports.settingButtons = settingButtons; } catch(e) {}
   try { exports.playFace = playFace; } catch(e) {}
   try { exports.buttonsFor = buttonsFor; } catch(e) {}
   try { exports.screenButtons = screenButtons; } catch(e) {}
@@ -3914,13 +3739,15 @@ class Cursor {
             this.buttonId = null;
             return;
         }
-        // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 옆으로 벗어난 만큼은 더 멀게 친다
+        // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 위아래로는 바로 다음 줄에서 고르고(가운데에 있는 먼 단추로 건너뛰지 않게),
+        // 옆으로는 줄을 벗어난 만큼 더 멀게 친다
         let best = Infinity;
         for (const b of v.buttons) {
             const x = centerX(b) - centerX(at);
             const y = centerY(b) - centerY(at);
             const along = x * dx + y * dy;
-            const far = along + 2 * Math.abs(x * dy + y * dx);
+            const aside = Math.abs(x * dy + y * dx);
+            const far = dy ? along * 1e4 + aside : along + 2 * aside;
             if (along > 1 && far < best) {
                 best = far;
                 this.buttonId = b.id;
@@ -4551,6 +4378,97 @@ AssetGenerator.SYMBOLS = [
   try { exports.AssetGenerator = AssetGenerator; } catch(e) {}
 };
 
+// --- ui/Opening.js ---
+__modules['ui/Opening'] = function(exports) {
+var FELT = __require('ui/paint').FELT;
+var FELT_DEEP = __require('ui/paint').FELT_DEEP;
+/** 로고가 나온 뒤 적어도 이만큼 머문다. */
+const STAY_MS = 2400;
+/** 뒤의 패가 다 놓이는 데 걸리는 시간. 그림을 다 읽은 때부터 센다. */
+const RISE_MS = 1700;
+/** 그 가운데 패 하나가 놓이는 시간. */
+const POP_MS = 250;
+/** 다음 화면으로 넘어가는 시간. */
+const LEAVE_MS = 450;
+/** 맨 아래의 주소와 버전 줄. */
+const FOOT = 44;
+/** 패를 놓는 자리의 몫. */
+const FILL = 2 / 3;
+const smooth = (t) => {
+    const k = Math.max(0, Math.min(1, t));
+    return k * k * (3 - 2 * k);
+};
+class Opening {
+    constructor(logo = true) {
+        this.logo = logo;
+        this.came = null;
+        this.ready = null;
+        this.skipped = null;
+    }
+    skip(now) { this.skipped ?? (this.skipped = now); }
+    /** 지금의 모습. 다 끝났으면 null. 저장된 게임을 읽기 전(ready 가 아닌 동안)에는 끝나지 않는다. */
+    look(now, logoShown, ready) {
+        if (logoShown)
+            this.came ?? (this.came = now);
+        if (ready)
+            this.ready ?? (this.ready = now);
+        const { logo } = this;
+        if (this.ready === null || (logo && this.came === null))
+            return { logo, rise: 0, leave: 0 };
+        const came = this.came ?? this.ready;
+        const from = !logo ? this.ready : this.skipped === null ? Math.max(came + STAY_MS, this.ready + RISE_MS) : Math.max(this.skipped, came, this.ready);
+        if (now >= from + LEAVE_MS)
+            return null;
+        return { logo, rise: Math.max(0, Math.min(1, (now - this.ready) / RISE_MS)), leave: smooth((now - from) / LEAVE_MS) };
+    }
+}
+/** 캔버스 바깥의 색: 로고 화면의 밝은 천에서 게임의 짙은 천으로. */
+function surroundOf(look) {
+    if (!look)
+        return FELT_DEEP;
+    const part = (color, i) => parseInt(color.slice(1 + i * 2, 3 + i * 2), 16);
+    return `rgb(${[0, 1, 2].map(i => Math.round(part(FELT, i) + (part(FELT_DEEP, i) - part(FELT, i)) * look.leave)).join(', ')})`;
+}
+/** n 비트 LFSR 의 되먹임 값(n = 2 … 12). 1 에서 시작하면 1 … 2ⁿ-1 을 한 번씩만 지나 1 로 돌아온다. */
+const TAPS = [0x3, 0x6, 0xc, 0x14, 0x30, 0x60, 0xb8, 0x110, 0x240, 0x500, 0xe08];
+/** 0 … count-1 을 한 번씩만 지나는, 흩어진 순서. 언제나 같다. count 는 4095 까지. */
+function scatter(count) {
+    const order = [], taps = TAPS.find((_, i) => 2 ** (i + 2) > count);
+    if (taps === undefined)
+        throw new Error(`scatter: ${count}`);
+    let v = 1;
+    do {
+        if (v <= count)
+            order.push(v - 1);
+        v = v & 1 ? (v >> 1) ^ taps : v >> 1;
+    } while (v !== 1);
+    return order;
+}
+/** count 개 가운데 nth 번째로 놓이는 패가 놓인 정도(0 … 1). */
+function popOf(rise, nth, count) {
+    return smooth((rise * RISE_MS - (RISE_MS - POP_MS) * nth / Math.max(1, count - 1)) / POP_MS);
+}
+/** 로고 화면에서 로고의 자리. ratio 는 그림의 높이 ÷ 너비. */
+function openingLogo(width, height, ratio) {
+    const w = Math.min(width * 0.9, (height - FOOT) * 0.72 / ratio, 640), h = w * ratio;
+    return { x: (width - w) / 2, y: (height - FOOT - h) / 2, w, h };
+}
+//# sourceMappingURL=Opening.js.map
+  try { exports.STAY_MS = STAY_MS; } catch(e) {}
+  try { exports.RISE_MS = RISE_MS; } catch(e) {}
+  try { exports.POP_MS = POP_MS; } catch(e) {}
+  try { exports.LEAVE_MS = LEAVE_MS; } catch(e) {}
+  try { exports.FOOT = FOOT; } catch(e) {}
+  try { exports.FILL = FILL; } catch(e) {}
+  try { exports.smooth = smooth; } catch(e) {}
+  try { exports.Opening = Opening; } catch(e) {}
+  try { exports.surroundOf = surroundOf; } catch(e) {}
+  try { exports.TAPS = TAPS; } catch(e) {}
+  try { exports.scatter = scatter; } catch(e) {}
+  try { exports.popOf = popOf; } catch(e) {}
+  try { exports.openingLogo = openingLogo; } catch(e) {}
+};
+
 // --- ui/Renderer.js ---
 __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
@@ -4558,11 +4476,18 @@ var assetUrl = __require('assetUrl').assetUrl;
 var inApp = __require('app/native').inApp;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
+var OLD_ART = __require('game/BoardProfile').OLD_ART;
+var PLAIN_TILES = __require('game/BoardProfile').PLAIN_TILES;
 var WALL = __require('game/BoardProfile').WALL;
 var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
 var pickedOne = __require('character/roster').pickedOne;
 var boardNote = __require('game/levels').boardNote;
+var FILL = __require('ui/Opening').FILL;
+var FOOT = __require('ui/Opening').FOOT;
+var openingLogo = __require('ui/Opening').openingLogo;
+var popOf = __require('ui/Opening').popOf;
+var scatter = __require('ui/Opening').scatter;
 var computeLayout = __require('ui/Layout').computeLayout;
 var menuHead = __require('ui/Layout').menuHead;
 var menuPicture = __require('ui/Layout').menuPicture;
@@ -4581,6 +4506,10 @@ var paintStar = __require('ui/paint').paintStar;
 var roundRect = __require('ui/paint').roundRect;
 var write = __require('ui/paint').write;
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
+/** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
+const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
+/** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
+const WALLPAPER_MOST = 0.6;
 const number = (n) => n.toLocaleString('en-US');
 /** 2027-01-01 → 1월 1일 */
 const dayName = (day) => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`;
@@ -4596,8 +4525,10 @@ class Renderer {
             face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
         };
         this.logo = new Image();
+        /** 로고 뒤에 패를 놓는 차례. */
+        this.order = [];
         this.door = new Image();
-        this.logo.onload = loaded;
+        this.logo.onload = this.logo.onerror = loaded;
         this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
         if (inApp()) {
             this.door.onload = loaded;
@@ -4619,6 +4550,8 @@ class Renderer {
             this.faces.set(f, img);
         }
     }
+    /** 로고 그림을 읽었거나 읽지 못하는 것이 정해졌다. */
+    get logoSettled() { return this.logo.complete; }
     setAssets(assets) {
         this.assets = assets;
         this.assets.updateSize(this.layout.blockSize);
@@ -4634,12 +4567,20 @@ class Renderer {
         // Clear
         ctx.fillStyle = FELT_DEEP;
         ctx.fillRect(0, 0, this.width, this.height);
-        const { help, characters, stages, asking } = renderState;
-        const covered = asking || help !== null || characters !== null || stages !== null;
+        const { help, characters, stages, asking, settings, opening } = renderState;
+        if (opening?.leave === 0) {
+            this.drawOpening(opening, renderState);
+            if (renderState.notice)
+                this.drawNotice(renderState.notice);
+            return;
+        }
+        const covered = asking || settings || help !== null || characters !== null || stages !== null;
         switch (covered ? 0 : renderState.state) {
             case 0:
                 if (asking)
                     this.drawExitScreen(renderState);
+                else if (settings)
+                    this.drawSettings(renderState);
                 else if (help)
                     help.draw(ctx, this.width, this.height, this.helpArt);
                 else if (characters)
@@ -4667,16 +4608,18 @@ class Renderer {
         const onDoor = door !== undefined && this.isPressed(door, renderState);
         if (door)
             this.drawDoor(door, onDoor);
-        if (renderState.pressed && !onDoor) {
+        if (renderState.pressed && !onDoor && !opening) {
             const { x, y, w, h } = renderState.pressed;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
             roundRect(ctx, x, y, w, h, Math.min(w, h) * 0.14);
             ctx.fill();
         }
-        if (renderState.cursor)
+        if (renderState.cursor && !opening)
             this.drawCursor(renderState.cursor);
         if (!covered)
             drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
+        if (opening)
+            this.drawOpening(opening, renderState);
         if (renderState.notice)
             this.drawNotice(renderState.notice);
     }
@@ -4916,26 +4859,89 @@ class Renderer {
         if (s >= 48)
             this.people.draw(this.ctx, pickedOne(rs.roster), mood, p.x + (p.w - s) / 2, p.y + (p.h - s) / 2, s, mood === 'happy');
     }
-    drawLogo(rs) {
-        const img = this.logo;
-        if (!img.complete || img.naturalWidth === 0)
-            return;
+    /** 시작 메뉴에서 로고의 자리. */
+    menuLogo(rs) {
         const p = menuPicture(rs.state, this.layout, rs.buttons);
-        const k = Math.min(p.w / img.naturalWidth, p.h / img.naturalHeight);
-        const w = img.naturalWidth * k, h = img.naturalHeight * k;
-        this.ctx.drawImage(img, p.x + (p.w - w) / 2, p.y + (p.h - h) / 2, w, h);
+        const { naturalWidth, naturalHeight } = this.logo;
+        const k = Math.min(p.w / naturalWidth, p.h / naturalHeight);
+        const w = naturalWidth * k, h = naturalHeight * k;
+        return { x: p.x + (p.w - w) / 2, y: p.y + (p.h - h) / 2, w, h };
+    }
+    drawLogo(rs) {
+        if (!this.logo.complete || this.logo.naturalWidth === 0 || rs.opening?.logo)
+            return; // 넘어오는 중인 로고는 drawOpening 이 그린다
+        const { x, y, w, h } = this.menuLogo(rs);
+        this.ctx.drawImage(this.logo, x, y, w, h);
+    }
+    /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
+    drawOpening({ logo: shown, rise, leave }, rs) {
+        const { ctx, width, height, logo } = this, rest = 1 - leave;
+        ctx.save();
+        ctx.globalAlpha = rest;
+        ctx.fillStyle = FELT;
+        ctx.fillRect(0, 0, width, height);
+        if (!shown) {
+            ctx.restore();
+            return;
+        }
+        if (rise > 0)
+            this.drawWallpaper(rise, rest * WALLPAPER_MOST);
+        ctx.globalAlpha = rest;
+        const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
+        mist.addColorStop(0, 'rgba(34, 117, 97, 0)');
+        mist.addColorStop(1, FELT);
+        ctx.fillStyle = mist;
+        ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
+        write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
+        if (!logo.complete) { /* 아직 읽는 중 */ }
+        else if (logo.naturalWidth === 0)
+            write(ctx, "Chobocho's ImageMatch", width / 2, (height - FOOT) / 2, Math.min(48, width / 10), GOLD, 'center', 900, width - 24);
+        else {
+            const from = openingLogo(width, height, logo.naturalHeight / logo.naturalWidth);
+            // 시작 메뉴에는 로고가 있으니 사라지지 않고 그 자리로 간다
+            const home = rs.state === 1 && leave > 0 ? this.menuLogo(rs) : null;
+            if (home)
+                ctx.globalAlpha = 1;
+            const to = home ?? from, at = (a, b) => a + (b - a) * leave;
+            ctx.drawImage(logo, at(from.x, to.x), at(from.y, to.y), at(from.w, to.w), at(from.h, to.h));
+        }
+        ctx.restore();
+    }
+    /** 벽돌처럼 반 칸씩 어긋난 자리에 패를 하나씩 놓는다. 언제나 같은 그림, 같은 차례다. */
+    drawWallpaper(rise, alpha) {
+        const { ctx, width, height } = this;
+        const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
+        const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), all = cols * rows, count = Math.round(all * FILL);
+        if (this.order.length !== all)
+            this.order = scatter(all);
+        this.order.slice(0, count).forEach((place, nth) => {
+            const pop = popOf(rise, nth, count);
+            if (pop === 0)
+                return;
+            const col = place % cols, row = Math.floor(place / cols), size = s * (0.7 + 0.3 * pop), gap = (s - size) / 2;
+            ctx.globalAlpha = alpha * pop;
+            ctx.drawImage(this.assets.getBlockImage(WALLPAPER[(row * 17 + col * 5) % WALLPAPER.length]), col * step - step * (row % 2 ? 0.75 : 0.25) + gap, row * step - s * 0.3 + gap, size, size);
+        });
+    }
+    drawSettings(rs) {
+        this.drawMe({ ...rs, state: 0 }, 'normal');
+        this.drawHead({ ...rs, state: 0 }, '설정', IVORY, [[`chobocho.com · 버전 ${BoardProfile.versionName}`, SOFT]]);
+        this.drawMenu(rs);
     }
     drawExitScreen(rs) {
         this.drawMe({ ...rs, state: 0 }, 'sad');
-        this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+        this.drawHead({ ...rs, state: 0 }, '게임을 그만할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
         this.drawMenu(rs);
     }
     drawIdleScreen(rs) {
-        this.drawBoard(rs);
-        this.drawOverlay();
+        // 멈춰 둔 판은 비치지 않게 한다: 시계가 선 동안 짝을 찾을 수 있다
+        if (!rs.going) {
+            this.drawBoard(rs);
+            this.drawOverlay();
+        }
         this.drawLogo(rs);
         this.drawRule(rs);
-        const note = [boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
+        const note = [rs.going ? `하던 판 · 남은 시간 ${rs.time}초 · 점수 ${number(rs.score)}` : boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
         this.drawHead(rs, stageName(rs), IVORY, rs.daily ? [[this.dailyLine(rs, rs.daily), GOLD], note] : [note], 0.46);
         this.drawMenu(rs);
     }
@@ -5033,6 +5039,8 @@ class Renderer {
 }
 //# sourceMappingURL=Renderer.js.map
   try { exports.RAINBOW = RAINBOW; } catch(e) {}
+  try { exports.WALLPAPER = WALLPAPER; } catch(e) {}
+  try { exports.WALLPAPER_MOST = WALLPAPER_MOST; } catch(e) {}
   try { exports.number = number; } catch(e) {}
   try { exports.dayName = dayName; } catch(e) {}
   try { exports.stageName = stageName; } catch(e) {}

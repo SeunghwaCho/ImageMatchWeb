@@ -6,6 +6,8 @@ export interface Display {
   readonly surface: HTMLElement;
   readonly width: number;
   readonly height: number;
+  /** 캔버스 바깥(카메라 구멍의 둘레)의 색. */
+  surround(color: string): void;
   /** 바깥의 크기에 맞춘다. 그린 것은 지워진다. */
   resize(): void;
   /** 창의 한 점 → 이 디스플레이의 점. */
@@ -20,6 +22,7 @@ export class CanvasDisplay implements Display {
   readonly surface: HTMLCanvasElement;
   width = 0;
   height = 0;
+  private around = '';
   private shaking: { power: number; animation: Animation } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -45,6 +48,12 @@ export class CanvasDisplay implements Display {
     this.ctx.scale(dpr, dpr);
     this.ctx.imageSmoothingEnabled = true;
     this.ctx.imageSmoothingQuality = 'high';
+  }
+
+  surround(color: string): void {
+    if (this.around === color) return;
+    this.around = color;
+    document.body.style.background = color;
   }
 
   toLocal(clientX: number, clientY: number): { x: number; y: number } {

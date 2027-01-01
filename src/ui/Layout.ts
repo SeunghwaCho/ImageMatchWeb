@@ -10,7 +10,8 @@ export type ButtonId =
   | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'win' | 'again' | 'help'
   | 'daily' | 'leave' | 'stages' | 'stages-close' | 'stages-prev' | 'stages-next' | `stage-${number}`
   | 'help-close' | 'help-prev' | 'help-next' | 'help-list' | `help-page-${number}`
-  | 'character' | `char-${string}` | 'exit' | 'exit-stay' | 'exit-leave';
+  | 'character' | `char-${string}` | 'exit' | 'exit-stay' | 'exit-home' | 'exit-leave' | 'logo'
+  | 'settings' | 'settings-close' | 'set-logo' | 'set-buzz';
 
 export interface Button extends Rect {
   id: ButtonId;
@@ -133,13 +134,30 @@ export const menuHead = (state: GameStateValue, l: Layout, buttons: Button[]): R
 /** 메뉴 화면의 그림 자리. */
 export const menuPicture = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, rowsOf(buttons)).picture;
 
-/** 앱을 닫을지 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. */
-export function exitButtons(l: Layout): Button[] {
-  const { at } = menu(GameStateType.NONE, l, 2);
-  return [
-    { id: 'exit-stay', text: '계속하기', command: { type: 'EXIT', to: 'stay' }, primary: true, ...at(0) },
-    { id: 'exit-leave', text: '종료', command: { type: 'EXIT', to: 'leave' }, ...at(1) },
-  ];
+/** 한 줄에 하나씩 놓은 단추. */
+function column(l: Layout, list: Entry[], primary: ButtonId): Button[] {
+  const { at } = menu(GameStateType.NONE, l, list.length);
+  return list.map(([id, text, command], i) => ({ id, text, command, primary: id === primary, ...at(i) }));
+}
+
+/** 문 단추를 누르면 묻는 화면의 단추. 되돌릴 수 있는 쪽이 위다. home 은 첫 화면이 아닌 데서 물었는가. */
+export function exitButtons(l: Layout, home: boolean): Button[] {
+  return column(l, [
+    ['exit-stay', '계속하기', { type: 'EXIT', to: 'stay' }],
+    ...(home ? [['exit-home', '첫 화면으로', { type: 'HOME' }] as Entry] : []),
+    ['exit-leave', '종료', { type: 'EXIT', to: 'leave' }],
+  ], 'exit-stay');
+}
+
+/** 설정 화면의 단추. */
+export function settingButtons(l: Layout, on: { sound: boolean; buzz: boolean; logo: boolean }): Button[] {
+  const word = (v: boolean): string => (v ? '켬' : '끔');
+  return column(l, [
+    ['mute', `소리: ${word(on.sound)}`, { type: 'MUTE_TOGGLE' }],
+    ['set-buzz', `진동: ${word(on.buzz)}`, { type: 'TOGGLE', what: 'buzz' }],
+    ['set-logo', `시작할 때 로고: ${word(on.logo)}`, { type: 'TOGGLE', what: 'logo' }],
+    ['settings-close', '닫기', { type: 'SETTINGS', to: 'close' }],
+  ], 'settings-close');
 }
 
 /** 게임 중에 내 캐릭터가 지켜보는 자리. */
@@ -150,27 +168,27 @@ export function playFace(l: Layout): Rect {
   return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
 
-/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가. */
-export function buttonsFor(state: GameStateValue, l: Layout, daily = false): Button[] {
+/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가, going 은 하던 판을 멈춰 두고 첫 화면에 왔는가. */
+export function buttonsFor(state: GameStateValue, l: Layout, daily = false, going = false): Button[] {
   const { door } = l;
   const exit: Button[] = door ? [{ id: 'exit', command: { type: 'EXIT', to: 'ask' }, ...door, hit: { x: door.x - 6, y: door.y - 6, w: door.w + 12, h: door.h + 12 } }] : [];
-  return [...screenButtons(state, l, daily), ...exit];
+  return [...screenButtons(state, l, daily, going), ...exit];
 }
 
-function screenButtons(state: GameStateValue, l: Layout, daily: boolean): Button[] {
+function screenButtons(state: GameStateValue, l: Layout, daily: boolean, going: boolean): Button[] {
   if (state === GameStateType.PLAY) return playButtons(l);
 
   const start: Entry = ['start', '시작', { type: 'PLAY' }], resume: Entry = ['resume', '이어 하기', { type: 'RESUME' }];
   const retry: Entry = ['tryagain', '한 번 더', { type: 'TRY_AGAIN' }], again: Entry = ['again', '다시 하기', { type: 'TRY_AGAIN' }];
-  const leave: Entry = ['leave', '처음 화면', { type: 'DAILY', to: 'leave' }], help: Entry = ['help', '도움말', { type: 'HELP', to: 'open' }];
+  const leave: Entry = ['leave', '첫 화면', { type: 'HOME' }], help: Entry = ['help', '도움말', { type: 'HELP', to: 'open' }];
   const stages: Entry = ['stages', '스테이지', { type: 'STAGES', to: 'open' }], fresh: Entry = ['newgame', '새 게임', { type: 'NEW_GAME' }];
   const { PAUSE, END, GAMEOVER } = GameStateType;
   const rows: Entry[][] = daily
     ? (state === PAUSE ? [[resume], [leave]] : state === END ? [[leave], [again]] : state === GAMEOVER ? [[retry], [leave]] : [[start], [leave]])
-    : state === PAUSE ? [[resume], [stages, fresh], [help]]
+    : state === PAUSE ? [[resume], [stages, fresh], [help, leave]]
     : state === END ? [[['win', '다음 스테이지', { type: 'WIN_CONTINUE' }]], [again]]
     : state === GAMEOVER ? [[retry], [stages, fresh], [help]]
-    : [[start], [['daily', '오늘의 퍼즐', { type: 'DAILY', to: 'open' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], help]];
+    : [[going ? resume : start], [['daily', '오늘의 퍼즐', { type: 'DAILY' }], stages], [['character', '캐릭터', { type: 'CHARACTER', to: 'open' }], ['settings', '설정', { type: 'SETTINGS', to: 'open' }]], [help]];
   const { at } = menu(state, l, rows.length);
   return rows.flatMap((row, i) => row.map(([id, text, command], j) => ({
     id, text, command, primary: i === 0, ...at(i, j, row.length),

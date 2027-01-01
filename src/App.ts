@@ -2,11 +2,11 @@
 import { SecondTimer } from './app/SecondTimer';
 import { buzz } from './app/haptics';
 import { exitApp, inApp, legacyRecord, onAppBack } from './app/native';
+import { isOn, splitBuzz, turn } from './app/prefs';
 import { SoundManager, SoundName } from './audio/SoundManager';
-import { AddBox } from './character/AddBox';
 import { CharacterScreen } from './character/CharacterScreen';
 import { FaceArt } from './character/FaceArt';
-import { Mood, Roster, add, firstRoster, pick, pickedOne, readRoster, remove } from './character/roster';
+import { Mood, Roster, firstRoster, pick, pickedOne, readRoster } from './character/roster';
 import { CanvasDisplay, Display } from './display/Display';
 import { Combo } from './fx/Combo';
 import { Effects } from './fx/Effects';
@@ -26,7 +26,8 @@ import { PointerDevice } from './input/devices/pointer';
 import { GameStorage } from './storage/GameStorage';
 import { SaveKeeper } from './storage/SaveKeeper';
 import { AssetGenerator } from './ui/AssetGenerator';
-import { Layout, buttonsFor, computeLayout, exitButtons } from './ui/Layout';
+import { Layout, buttonsFor, computeLayout, exitButtons, settingButtons } from './ui/Layout';
+import { Opening, surroundOf } from './ui/Opening';
 import { Renderer } from './ui/Renderer';
 import { StageScreen } from './ui/StageScreen';
 
@@ -75,12 +76,18 @@ export class App {
   });
   private roster: Roster = firstRoster();
   private characters = new CharacterScreen();
-  private addBox = new AddBox();
   private faces = new FaceArt(() => this.render());
   private mood: Mood | null = null;
   private moodTimer = 0;
   /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
   private asking = false;
+  /** 하던 스테이지를 멈춰 둔 채 첫 화면에 와 있다. */
+  private home = false;
+  private configuring = false;
+  /** 켤 때의 로고. 끝나면 null. */
+  private opening: Opening | null = new Opening(isOn('logo'));
+  /** 그림과 저장된 게임을 다 읽었다. */
+  private ready = false;
   /** 하던 판에서 물었다. 계속하기를 고르면 바로 이어 한다. */
   private askedInPlay = false;
   private display: Display;
@@ -97,10 +104,11 @@ export class App {
     this.renderer = new Renderer(this.display, this.faces, () => this.render());
     this.renderer.setLayout(this.layout);
     this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
-    this.input.blocked = true; // until the saved game is restored
     this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
     this.watchPage();
     onAppBack(() => this.goBack());
+    splitBuzz(this.sound.muted);
+    this.render();
     this.init();
   }
 
@@ -145,10 +153,9 @@ export class App {
     if (result === 'unreadable' || result === 'unavailable') {
       console.error('Failed to load game:', result);
     }
-    if (this.session.state === GameStateType.PLAY) this.timer.start();
     // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
     if (this.session.state === GameStateType.END) this.recordWin();
-    this.input.blocked = false;
+    this.ready = true;
     this.render();
   }
 
@@ -185,22 +192,37 @@ export class App {
 
   /** 앱의 뒤로 가기: 열린 것부터 한 단계씩 닫고, 닫을 것이 없으면 묻는다. 묻는 중에 또 누르면 닫는다. */
   private goBack(): 'done' | 'exit' {
-    if (this.addBox.cancel()) return 'done';
+    if (this.opening) {
+      this.handleCommand({ type: 'SKIP_LOGO' });
+      return 'done';
+    }
     if (this.asking) return 'exit';
     if (this.help.isOpen) this.handleCommand({ type: 'HELP', to: this.help.at.page === 0 ? 'close' : 'contents' });
     else if (this.characters.isOpen) this.handleCommand({ type: 'CHARACTER', to: 'close' });
     else if (this.stages.isOpen) this.handleCommand({ type: 'STAGES', to: 'close' });
+    else if (this.configuring) this.handleCommand({ type: 'SETTINGS', to: 'close' });
     else if (this.session.state === GameStateType.PLAY) this.handleCommand({ type: 'PAUSE' });
-    else if (this.daily) this.handleCommand({ type: 'DAILY', to: 'leave' });
+    else if (this.daily) this.handleCommand({ type: 'HOME' });
     else this.handleCommand({ type: 'EXIT', to: 'ask' });
     return 'done';
   }
 
   private view(): InputView {
+    // 로고가 있는 동안에는 어디를 눌러도 넘기기다. 저장된 게임을 읽기 전의 입력도 여기서 막힌다
+    if (this.opening) {
+      const skip: AppCommand = { type: 'SKIP_LOGO' };
+      const { width: w, height: h } = this.layout;
+      return { state: GameStateType.NONE, layout: this.layout, buttons: [{ id: 'logo', x: 0, y: 0, w, h, command: skip }], back: skip };
+    }
+    return this.screen();
+  }
+
+  /** 로고를 걷어 낸 화면. */
+  private screen(): InputView {
     const { width, height } = this.layout;
-    if (this.asking) return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout), back: { type: 'EXIT', to: 'stay' } };
+    if (this.asking) return { state: GameStateType.NONE, layout: this.layout, buttons: exitButtons(this.layout, !this.atFirst), back: { type: 'EXIT', to: 'stay' } };
     if (this.characters.isOpen) {
-      return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height, this.roster), back: { type: 'CHARACTER', to: 'close' } };
+      return { state: GameStateType.NONE, layout: this.layout, buttons: this.characters.buttons(width, height), back: { type: 'CHARACTER', to: 'close' } };
     }
     if (this.help.isOpen) {
       return { state: GameStateType.NONE, layout: this.layout, buttons: this.help.buttons(width, height), back: { type: 'HELP', to: 'close' } };
@@ -208,9 +230,16 @@ export class App {
     if (this.stages.isOpen) {
       return { state: GameStateType.NONE, layout: this.layout, buttons: this.stages.buttons(width, height, this.highStage), back: { type: 'STAGES', to: 'close' } };
     }
-    const { state } = this.session;
-    return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null) };
+    if (this.configuring) {
+      return { state: GameStateType.NONE, layout: this.layout, buttons: settingButtons(this.layout, { sound: !this.sound.muted, buzz: isOn('buzz'), logo: isOn('logo') }), back: { type: 'SETTINGS', to: 'close' } };
+    }
+    const state = this.going ? GameStateType.IDLE : this.session.state;
+    return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, this.daily !== null, this.going) };
   }
+
+  /** 멈춰 둔 판이 있는 첫 화면. */
+  private get going(): boolean { return this.home && !this.daily && this.session.state === GameStateType.PAUSE; }
+  private get atFirst(): boolean { return this.going || (!this.daily && this.session.state === GameStateType.IDLE); }
 
   private get highStage(): number { return this.main.model.getGameInfo().getHighStage(); }
 
@@ -228,9 +257,20 @@ export class App {
     } else if (cmd.type === 'STAGES') {
       this.turnStages(cmd.to);
     } else if (cmd.type === 'DAILY') {
-      this.turnDaily(cmd.to);
+      this.openDaily();
+    } else if (cmd.type === 'HOME') {
+      this.goHome();
+    } else if (cmd.type === 'SETTINGS') {
+      this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
+      this.configuring = cmd.to === 'open';
+    } else if (cmd.type === 'TOGGLE') {
+      this.sound.play('click');
+      turn(cmd.what, !isOn(cmd.what));
+      if (cmd.what === 'buzz') this.buzz(40); // 켰으면 떨어서 알린다
     } else if (cmd.type === 'EXIT') {
       this.answerExit(cmd.to);
+    } else if (cmd.type === 'SKIP_LOGO') {
+      this.opening?.skip(performance.now());
     } else {
       const sound = COMMAND_SOUNDS[cmd.type];
       if (sound) this.sound.play(sound);
@@ -262,11 +302,23 @@ export class App {
   }
 
   /** 하던 스테이지는 main 에 그대로 있다. */
-  private turnDaily(to: Extract<AppCommand, { type: 'DAILY' }>['to']): void {
-    this.sound.play(to === 'leave' ? 'pause' : 'click');
+  private openDaily(): void {
+    this.sound.play('click');
     const day = dayKey(new Date());
-    this.daily = to === 'leave' ? null : { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
+    this.daily = { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
     this.enter(this.session.state);
+  }
+
+  /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
+  private goHome(): void {
+    this.sound.play('pause');
+    this.asking = this.askedInPlay = false;
+    if (this.daily) {
+      this.daily = null;
+      this.enter(this.session.state);
+    } else if (this.session.state === GameStateType.END) this.handleEvents(this.session.dispatch({ type: 'WIN_CONTINUE' }));
+    else if (this.session.state === GameStateType.GAMEOVER) this.handleEvents(this.session.dispatch({ type: 'TRY_AGAIN' }));
+    this.home = true;
   }
 
   private turnHelp(to: Extract<AppCommand, { type: 'HELP' }>['to']): void {
@@ -284,21 +336,10 @@ export class App {
   }
 
   private changeCharacter(cmd: Extract<AppCommand, { type: 'CHARACTER' }>): void {
-    const erase = cmd.to === 'remove' && this.characters.armed;
     this.sound.play(cmd.to === 'close' ? 'pause' : 'click');
-    this.characters.armed = cmd.to === 'remove' && !erase;
-    if (cmd.to === 'open') this.characters.open();
-    else if (cmd.to === 'close') this.characters.close();
-    else if (cmd.to === 'pick') this.setRoster(pick(this.roster, cmd.id));
-    else if (erase) this.setRoster(remove(this.roster, this.roster.picked));
-    else if (cmd.to === 'add') {
-      this.input.blocked = true; // the keys belong to the box now
-      this.addBox.open((made) => {
-        this.input.blocked = false;
-        if (made) this.setRoster(add(this.roster, made.name, made.picture));
-        this.render();
-      });
-    }
+    if (cmd.to === 'pick') this.setRoster(pick(this.roster, cmd.id));
+    else if (cmd.to === 'open') this.characters.open();
+    else this.characters.close();
   }
 
   private setRoster(next: Roster): void {
@@ -369,6 +410,7 @@ export class App {
 
   private enter(state: GameStateValue): void {
     const now = performance.now();
+    this.home = false;
     if (state === GameStateType.PLAY) this.timer.start();
     else this.timer.stop();
     if (state === GameStateType.IDLE) {
@@ -470,7 +512,7 @@ export class App {
   }
 
   private buzz(ms: number): void {
-    if (!this.sound.muted) buzz(ms);
+    if (isOn('buzz')) buzz(ms);
   }
 
   private render(): void {
@@ -478,9 +520,15 @@ export class App {
     this.frameId = requestAnimationFrame(() => {
       this.frameId = null;
       const now = performance.now();
+      const opening = this.opening?.look(now, this.renderer.logoSettled, this.ready) ?? null;
+      if (this.opening && !opening) {
+        this.opening = null;
+        if (this.session.state === GameStateType.PLAY) this.timer.start();
+      }
+      this.display.surround(surroundOf(opening));
       const moving = this.fx.update(now);
       const game = this.session.model;
-      const { state, buttons } = this.view();
+      const { state, buttons } = this.screen();
       this.renderer.render({
         board: this.shownBoard ?? game.getBoard().getBoard(),
         boardWidth: BoardProfile.boardWidth,
@@ -512,8 +560,11 @@ export class App {
         mood: this.mood ?? (game.getTime() <= WORRY_TIME ? 'sad' : 'normal'),
         characters: this.characters.isOpen ? this.characters : null,
         asking: this.asking,
+        settings: this.configuring,
+        going: this.going,
+        opening,
       });
-      if (moving) this.render();
+      if (moving || opening) this.render();
     });
   }
 

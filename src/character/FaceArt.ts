@@ -34,7 +34,7 @@ export class FaceArt {
   }
 
   private image(c: Character, mood: Mood): HTMLImageElement | null {
-    const src = c.picture ?? assetUrl(`assets/characters/${c.id}_${mood}.webp`);
+    const src = assetUrl(`assets/characters/${c.id}_${mood}.webp`);
     let img = this.images.get(src);
     if (!img) {
       img = new Image();

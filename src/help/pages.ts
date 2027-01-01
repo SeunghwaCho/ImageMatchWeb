@@ -1,7 +1,6 @@
 // ── 말풍선 도움말 ─────────────────────────────────────────────────────────
 // 처음 하는 지희가 묻고 보희가 알려 준다. 도움말은 데이터다: 쪽마다 한마디(say), 그림 줄(row), 표(table)가 차례로 있다.
 // 배치와 그리기는 HelpBook.ts 가 한다. 숫자는 게임의 상수에서 가져오고, ○/✕ 는 진짜 규칙으로 확인한다(Help.test.ts).
-import { ADDED_MAX } from '../character/roster';
 import { COMBO_MS } from '../fx/Combo';
 import { BoardProfile, GAME_RULES as R, TILE_GAIN } from '../game/BoardProfile';
 
@@ -130,7 +129,7 @@ export const HELP_PAGES: readonly HelpPage[] = [
   { title: '쉬었다 하기', blocks: [
     say('jihee_ask', '하다가 전화가 오면 어떡해?'),
     row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
-    say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 나가면 돼.'),
+    say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 첫 화면에 가거나 나갈 수 있어.'),
     table(
       ['한 번 더', '그 스테이지를 처음부터'],
       ['새 게임', '1 스테이지부터'],
@@ -154,13 +153,12 @@ export const HELP_PAGES: readonly HelpPage[] = [
   { title: '내 캐릭터', blocks: [
     say('jihee_ask', '게임 화면에 있는 얼굴은 바꿀 수 있어?'),
     say('bohee_tip', '응! 시작 화면에서 캐릭터를 누르면 열 명 가운데 고를 수 있어. 맞히면 웃고, 틀리면 슬퍼해.'),
-    say('jihee_wow', '우리 가족 얼굴로도 하고 싶어!'),
-    say('bohee_happy', `추가를 누르고 사진과 이름을 넣으면 돼. ${ADDED_MAX}명까지 더할 수 있어.`),
-    say('bohee_book', '사진은 이 기기에만 저장돼. 다른 데로 보내지 않아.'),
+    say('jihee_wow', '우와, 나도 있네!'),
+    say('bohee_happy', '그럼! 나도 있으니까 마음에 드는 사람으로 골라 봐.'),
   ] },
   { title: '소리와 그림', blocks: [
     say('jihee_ask', '소리를 끄고 싶으면?'),
-    say('bohee_tip', '스피커 단추를 눌러. 소리를 끄면 진동도 같이 멈춰.'),
+    say('bohee_tip', '스피커 단추를 눌러. 첫 화면의 설정에서는 소리와 진동, 켤 때 나오는 로고를 하나씩 끌 수 있어.'),
     say('bohee_book', '화면이 흔들리는 게 싫으면 기기 설정에서 “움직임 줄이기”를 켜. 흔들림과 불꽃이 사라져.'),
     say('jihee_wow', '그런데 우리 그림은 누가 그렸어?'),
     say('bohee_happy', '우리 둘과 캐릭터 얼굴, 로고, 과일이나 동물 같은 그림 타일은 AI로 그렸어. 효과음은 gamemaker라는 프로그램으로 만들었고.'),

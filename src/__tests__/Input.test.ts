@@ -3,7 +3,7 @@ import { AppCommand } from '../input/Command';
 import { InputRouter } from '../input/InputRouter';
 import { PadReader, PadSnapshot, REPEAT_EVERY, REPEAT_FIRST, isStandardPad } from '../input/PadReader';
 import { keyCommand } from '../input/devices/keyboard';
-import { buttonsFor, cellAt, computeLayout, menuHead } from '../ui/Layout';
+import { buttonsFor, cellAt, computeLayout, exitButtons, menuHead } from '../ui/Layout';
 
 const SIZES: [string, number, number][] = [
   ['폴드 접힘', 360, 840], ['폴드 펼침', 884, 1104], ['FHD 가로', 1920, 1080], ['FHD 세로', 1080, 1920], ['전화기 가로', 740, 360],
@@ -88,8 +88,35 @@ describe('Layout', () => {
       const ids = buttonsFor(state, l, true).map(b => b.id);
       expect(ids).toContain('leave');
       for (const id of ['newgame', 'win', 'stages', 'daily']) expect(ids).not.toContain(id);
-      expect(buttonsFor(state, l).map(b => b.id)).not.toContain('leave');
+      // 스테이지에서는 멈춘 화면에만 있다
+      expect(buttonsFor(state, l).some(b => b.id === 'leave')).toBe(state === GameStateType.PAUSE);
     }
+  });
+
+  test.each(PLACES)('%s: 첫 화면과 멈춘 화면에서 아래로 가면 한 줄씩 내려간다', (_n, w, h, app) => {
+    const l = computeLayout(w, h, app);
+    for (const state of [GameStateType.IDLE, GameStateType.PAUSE]) {
+      const buttons = buttonsFor(state, l), rows = [...new Set(buttons.filter(b => b.id !== 'exit').map(b => b.y))];
+      const r = new InputRouter(() => ({ state, layout: l, buttons }), () => undefined);
+      r.emit({ t: 'move', dx: 0, dy: 1 }); // 처음에는 커서가 보이기만 한다
+      for (const y of rows) {
+        expect(r.cursorRect!.y).toBe(y);
+        r.emit({ t: 'move', dx: 0, dy: 1 });
+      }
+    }
+  });
+
+  test('멈춰 둔 판이 있는 첫 화면에서는 시작 대신 이어 하기다', () => {
+    const l = computeLayout(360, 840), first = (going: boolean) => buttonsFor(GameStateType.IDLE, l, false, going);
+    expect(first(false)[0]).toMatchObject({ id: 'start', command: { type: 'PLAY' } });
+    expect(first(true)[0]).toMatchObject({ id: 'resume', command: { type: 'RESUME' }, primary: true });
+    expect(first(true).slice(1)).toEqual(first(false).slice(1));
+  });
+
+  test('나가기를 물을 때 첫 화면으로 가는 단추는 첫 화면이 아닌 데서만 있다', () => {
+    const l = computeLayout(360, 840, true);
+    expect(exitButtons(l, true).map(b => b.command)).toEqual([{ type: 'EXIT', to: 'stay' }, { type: 'HOME' }, { type: 'EXIT', to: 'leave' }]);
+    expect(exitButtons(l, false).map(b => b.id)).toEqual(['exit-stay', 'exit-leave']);
   });
 });
 

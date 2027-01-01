@@ -1,7 +1,7 @@
 import { AssetGenerator } from './AssetGenerator';
 import { assetUrl } from '../assetUrl';
 import { inApp } from '../app/native';
-import { BoardProfile, GAME_RULES, WALL } from '../game/BoardProfile';
+import { BoardProfile, GAME_RULES, OLD_ART, PLAIN_TILES, WALL } from '../game/BoardProfile';
 import { GameStateValue } from '../game/GameState';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
@@ -13,11 +13,16 @@ import { FaceArt } from '../character/FaceArt';
 import { Mood, Roster, pickedOne } from '../character/roster';
 import { Records } from '../game/Records';
 import { boardNote } from '../game/levels';
+import { FILL, FOOT, OpeningLook, openingLogo, popOf, scatter } from './Opening';
 import { StageScreen } from './StageScreen';
 import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
 import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
 
 const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff', '#9b59b6'];
+/** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
+const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
+/** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
+const WALLPAPER_MOST = 0.6;
 const number = (n: number): string => n.toLocaleString('en-US');
 
 export interface RenderState {
@@ -51,6 +56,10 @@ export interface RenderState {
   characters: CharacterScreen | null;
   /** 앱을 닫을지 묻는 중이다. */
   asking: boolean;
+  /** 설정 화면을 폈다. */
+  settings: boolean;
+  /** 하던 판을 멈춰 두고 첫 화면에 와 있다. */
+  going: boolean;
   /** 얼어 있는 빈칸. */
   ice: { x: number; y: number }[];
   /** 지금 이기면 받을 별. 이긴 화면에서는 받은 별. */
@@ -64,6 +73,8 @@ export interface RenderState {
   stages: StageScreen | null;
   /** 오늘의 퍼즐을 하는 중이면 그날(2027-01-01). */
   daily: string | null;
+  /** 켤 때의 로고 화면. */
+  opening: OpeningLook | null;
 }
 
 /** 2027-01-01 → 1월 1일 */
@@ -83,10 +94,12 @@ export class Renderer {
   };
 
   private logo = new Image();
+  /** 로고 뒤에 패를 놓는 차례. */
+  private order: number[] = [];
   private door = new Image();
 
   constructor(display: Display, private people: FaceArt, loaded: () => void, assets?: AssetGenerator) {
-    this.logo.onload = loaded;
+    this.logo.onload = this.logo.onerror = loaded;
     this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
     if (inApp()) {
       this.door.onload = loaded;
@@ -109,6 +122,9 @@ export class Renderer {
     }
   }
 
+  /** 로고 그림을 읽었거나 읽지 못하는 것이 정해졌다. */
+  get logoSettled(): boolean { return this.logo.complete; }
+
   setAssets(assets: AssetGenerator): void {
     this.assets = assets;
     this.assets.updateSize(this.layout.blockSize);
@@ -129,11 +145,17 @@ export class Renderer {
     ctx.fillStyle = FELT_DEEP;
     ctx.fillRect(0, 0, this.width, this.height);
 
-    const { help, characters, stages, asking } = renderState;
-    const covered = asking || help !== null || characters !== null || stages !== null;
+    const { help, characters, stages, asking, settings, opening } = renderState;
+    if (opening?.leave === 0) {
+      this.drawOpening(opening, renderState);
+      if (renderState.notice) this.drawNotice(renderState.notice);
+      return;
+    }
+    const covered = asking || settings || help !== null || characters !== null || stages !== null;
     switch (covered ? 0 : renderState.state) {
       case 0:
         if (asking) this.drawExitScreen(renderState);
+        else if (settings) this.drawSettings(renderState);
         else if (help) help.draw(ctx, this.width, this.height, this.helpArt);
         else if (characters) characters.draw(ctx, this.width, this.height, renderState.roster, renderState.buttons, this.people, renderState.pressed);
         else stages?.draw(ctx, this.width, this.height, renderState.highStage, renderState.stage, renderState.records, renderState.buttons, renderState.pressed);
@@ -157,14 +179,15 @@ export class Renderer {
     const door = renderState.buttons.find(b => b.id === 'exit');
     const onDoor = door !== undefined && this.isPressed(door, renderState);
     if (door) this.drawDoor(door, onDoor);
-    if (renderState.pressed && !onDoor) {
+    if (renderState.pressed && !onDoor && !opening) {
       const { x, y, w, h } = renderState.pressed;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
       roundRect(ctx, x, y, w, h, Math.min(w, h) * 0.14);
       ctx.fill();
     }
-    if (renderState.cursor) this.drawCursor(renderState.cursor);
+    if (renderState.cursor && !opening) this.drawCursor(renderState.cursor);
     if (!covered) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
+    if (opening) this.drawOpening(opening, renderState);
     if (renderState.notice) this.drawNotice(renderState.notice);
   }
 
@@ -410,27 +433,90 @@ export class Renderer {
     if (s >= 48) this.people.draw(this.ctx, pickedOne(rs.roster), mood, p.x + (p.w - s) / 2, p.y + (p.h - s) / 2, s, mood === 'happy');
   }
 
-  private drawLogo(rs: RenderState): void {
-    const img = this.logo;
-    if (!img.complete || img.naturalWidth === 0) return;
+  /** 시작 메뉴에서 로고의 자리. */
+  private menuLogo(rs: RenderState): Rect {
     const p = menuPicture(rs.state as GameStateValue, this.layout, rs.buttons);
-    const k = Math.min(p.w / img.naturalWidth, p.h / img.naturalHeight);
-    const w = img.naturalWidth * k, h = img.naturalHeight * k;
-    this.ctx.drawImage(img, p.x + (p.w - w) / 2, p.y + (p.h - h) / 2, w, h);
+    const { naturalWidth, naturalHeight } = this.logo;
+    const k = Math.min(p.w / naturalWidth, p.h / naturalHeight);
+    const w = naturalWidth * k, h = naturalHeight * k;
+    return { x: p.x + (p.w - w) / 2, y: p.y + (p.h - h) / 2, w, h };
+  }
+
+  private drawLogo(rs: RenderState): void {
+    if (!this.logo.complete || this.logo.naturalWidth === 0 || rs.opening?.logo) return; // 넘어오는 중인 로고는 drawOpening 이 그린다
+    const { x, y, w, h } = this.menuLogo(rs);
+    this.ctx.drawImage(this.logo, x, y, w, h);
+  }
+
+  /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
+  private drawOpening({ logo: shown, rise, leave }: OpeningLook, rs: RenderState): void {
+    const { ctx, width, height, logo } = this, rest = 1 - leave;
+    ctx.save();
+    ctx.globalAlpha = rest;
+    ctx.fillStyle = FELT;
+    ctx.fillRect(0, 0, width, height);
+    if (!shown) {
+      ctx.restore();
+      return;
+    }
+    if (rise > 0) this.drawWallpaper(rise, rest * WALLPAPER_MOST);
+    ctx.globalAlpha = rest;
+    const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
+    mist.addColorStop(0, 'rgba(34, 117, 97, 0)');
+    mist.addColorStop(1, FELT);
+    ctx.fillStyle = mist;
+    ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
+    write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
+    if (!logo.complete) { /* 아직 읽는 중 */ }
+    else if (logo.naturalWidth === 0) write(ctx, "Chobocho's ImageMatch", width / 2, (height - FOOT) / 2, Math.min(48, width / 10), GOLD, 'center', 900, width - 24);
+    else {
+      const from = openingLogo(width, height, logo.naturalHeight / logo.naturalWidth);
+      // 시작 메뉴에는 로고가 있으니 사라지지 않고 그 자리로 간다
+      const home = rs.state === 1 && leave > 0 ? this.menuLogo(rs) : null;
+      if (home) ctx.globalAlpha = 1;
+      const to = home ?? from, at = (a: number, b: number): number => a + (b - a) * leave;
+      ctx.drawImage(logo, at(from.x, to.x), at(from.y, to.y), at(from.w, to.w), at(from.h, to.h));
+    }
+    ctx.restore();
+  }
+
+  /** 벽돌처럼 반 칸씩 어긋난 자리에 패를 하나씩 놓는다. 언제나 같은 그림, 같은 차례다. */
+  private drawWallpaper(rise: number, alpha: number): void {
+    const { ctx, width, height } = this;
+    const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
+    const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), all = cols * rows, count = Math.round(all * FILL);
+    if (this.order.length !== all) this.order = scatter(all);
+    this.order.slice(0, count).forEach((place, nth) => {
+      const pop = popOf(rise, nth, count);
+      if (pop === 0) return;
+      const col = place % cols, row = Math.floor(place / cols), size = s * (0.7 + 0.3 * pop), gap = (s - size) / 2;
+      ctx.globalAlpha = alpha * pop;
+      ctx.drawImage(this.assets.getBlockImage(WALLPAPER[(row * 17 + col * 5) % WALLPAPER.length]),
+        col * step - step * (row % 2 ? 0.75 : 0.25) + gap, row * step - s * 0.3 + gap, size, size);
+    });
+  }
+
+  private drawSettings(rs: RenderState): void {
+    this.drawMe({ ...rs, state: 0 }, 'normal');
+    this.drawHead({ ...rs, state: 0 }, '설정', IVORY, [[`chobocho.com · 버전 ${BoardProfile.versionName}`, SOFT]]);
+    this.drawMenu(rs);
   }
 
   private drawExitScreen(rs: RenderState): void {
     this.drawMe({ ...rs, state: 0 }, 'sad');
-    this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+    this.drawHead({ ...rs, state: 0 }, '게임을 그만할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
     this.drawMenu(rs);
   }
 
   private drawIdleScreen(rs: RenderState): void {
-    this.drawBoard(rs);
-    this.drawOverlay();
+    // 멈춰 둔 판은 비치지 않게 한다: 시계가 선 동안 짝을 찾을 수 있다
+    if (!rs.going) {
+      this.drawBoard(rs);
+      this.drawOverlay();
+    }
     this.drawLogo(rs);
     this.drawRule(rs);
-    const note: [string, string] = [boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
+    const note: [string, string] = [rs.going ? `하던 판 · 남은 시간 ${rs.time}초 · 점수 ${number(rs.score)}` : boardNote(rs.board.some(row => row.includes(WALL)), rs.ice.length > 0, rs.maxTime), SOFT];
     this.drawHead(rs, stageName(rs), IVORY, rs.daily ? [[this.dailyLine(rs, rs.daily), GOLD], note] : [note], 0.46);
     this.drawMenu(rs);
   }

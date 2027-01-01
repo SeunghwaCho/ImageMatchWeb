@@ -69,13 +69,15 @@ export class Cursor {
       this.buttonId = null;
       return;
     }
-    // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 옆으로 벗어난 만큼은 더 멀게 친다
+    // 그쪽에 있는 단추 가운데 가장 가까운 것으로. 위아래로는 바로 다음 줄에서 고르고(가운데에 있는 먼 단추로 건너뛰지 않게),
+    // 옆으로는 줄을 벗어난 만큼 더 멀게 친다
     let best = Infinity;
     for (const b of v.buttons) {
       const x = centerX(b) - centerX(at);
       const y = centerY(b) - centerY(at);
       const along = x * dx + y * dy;
-      const far = along + 2 * Math.abs(x * dy + y * dx);
+      const aside = Math.abs(x * dy + y * dx);
+      const far = dy ? along * 1e4 + aside : along + 2 * aside;
       if (along > 1 && far < best) { best = far; this.buttonId = b.id; }
     }
   }
