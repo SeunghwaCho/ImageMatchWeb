@@ -410,6 +410,7 @@ function buzz(ms) {
 // --- audio/SoundManager.js ---
 __modules['audio/SoundManager'] = function(exports) {
 // 효과음. gamemaker 로 만든 WAV(assets/sounds)를 쓰고, 아직 못 읽었거나 없으면 짧은 합성음으로 대신한다.
+var assetUrl = __require('assetUrl').assetUrl;
 const SOUNDS = {
     cursor: { volume: 0.18, fallback: [{ freq: 1000, duration: 0.03, volume: 0.04 }] },
     click: { volume: 0.5, fallback: [{ freq: 800, duration: 0.04, volume: 0.08 }] },
@@ -475,7 +476,7 @@ class SoundManager {
         const decoder = new OfflineAudioContext(1, 1, 44100);
         await Promise.all(SOUND_NAMES.map(async (name) => {
             try {
-                const res = await fetch(`${base}${name}.wav`);
+                const res = await fetch(assetUrl(`${base}${name}.wav`));
                 if (res.ok)
                     this.buffers.set(name, await decoder.decodeAudioData(await res.arrayBuffer()));
             }
@@ -542,6 +543,17 @@ class SoundManager {
   try { exports.REPEAT_GUARD = REPEAT_GUARD; } catch(e) {}
   try { exports.MUTE_KEY = MUTE_KEY; } catch(e) {}
   try { exports.SoundManager = SoundManager; } catch(e) {}
+};
+
+// --- assetUrl.js ---
+__modules['assetUrl'] = function(exports) {
+// 그림과 소리의 주소. 한 파일 배포본(release.js)은 파일 내용을 data: 주소로 미리 넣어 둔다.
+/** 넣어 둔 것이 있으면 그것을, 없으면 path 를 그대로 돌려준다. */
+function assetUrl(path) {
+    return globalThis.__ASSETS__?.[path] ?? path;
+}
+//# sourceMappingURL=assetUrl.js.map
+  try { exports.assetUrl = assetUrl; } catch(e) {}
 };
 
 // --- display/Display.js ---
@@ -2966,6 +2978,7 @@ class SaveKeeper {
 // --- ui/AssetGenerator.js ---
 __modules['ui/AssetGenerator'] = function(exports) {
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var assetUrl = __require('assetUrl').assetUrl;
 class AssetGenerator {
     constructor(blockSize) {
         this.blockImages = [];
@@ -3091,7 +3104,7 @@ class AssetGenerator {
                 console.warn(`AssetGenerator: failed to load ${src}, will use fallback`);
                 resolve(null);
             };
-            img.src = src;
+            img.src = assetUrl(src);
         });
     }
     /**
@@ -3327,6 +3340,7 @@ AssetGenerator.BUTTON_FILE_MAP = {
 // --- ui/Renderer.js ---
 __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
+var assetUrl = __require('assetUrl').assetUrl;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
@@ -3351,7 +3365,7 @@ class Renderer {
         for (const f of FACES) {
             const img = new Image();
             img.onload = loaded;
-            img.src = `assets/help/${f}.webp`;
+            img.src = assetUrl(`assets/help/${f}.webp`);
             this.faces.set(f, img);
         }
     }

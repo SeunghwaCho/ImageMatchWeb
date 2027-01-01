@@ -1,5 +1,7 @@
 // 효과음. gamemaker 로 만든 WAV(assets/sounds)를 쓰고, 아직 못 읽었거나 없으면 짧은 합성음으로 대신한다.
 
+import { assetUrl } from '../assetUrl';
+
 interface Tone { freq: number; duration: number; type?: OscillatorType; volume?: number; delay?: number }
 interface Sound { volume: number; fallback: Tone[] }
 
@@ -72,7 +74,7 @@ export class SoundManager {
     const decoder = new OfflineAudioContext(1, 1, 44100);
     await Promise.all(SOUND_NAMES.map(async (name) => {
       try {
-        const res = await fetch(`${base}${name}.wav`);
+        const res = await fetch(assetUrl(`${base}${name}.wav`));
         if (res.ok) this.buffers.set(name, await decoder.decodeAudioData(await res.arrayBuffer()));
       } catch {
         // file:// or offline: keep the tones

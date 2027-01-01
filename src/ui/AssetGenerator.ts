@@ -1,4 +1,5 @@
 import { BoardProfile } from '../game/BoardProfile';
+import { assetUrl } from '../assetUrl';
 
 export class AssetGenerator {
   private blockImages: CanvasImageSource[] = [];
@@ -189,7 +190,7 @@ export class AssetGenerator {
         console.warn(`AssetGenerator: failed to load ${src}, will use fallback`);
         resolve(null);
       };
-      img.src = src;
+      img.src = assetUrl(src);
     });
   }
 

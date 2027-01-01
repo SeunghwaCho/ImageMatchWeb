@@ -39,11 +39,14 @@ npx serve .
 ## 릴리스 (배포용 빌드)
 
 ```bash
-# build/ 폴더 생성 (빌드 + 필요한 파일만 복사)
+# macOS, Linux, Git Bash
 ./build.sh
+
+# Windows
+.\build.bat
 ```
 
-`build/` 폴더를 그대로 웹 서버에 올리면 게임을 플레이할 수 있습니다.
+`release/index.html` 파일 하나가 만들어집니다. 그림과 소리가 모두 들어 있어, 이 파일만 웹 서버에 올리면 됩니다.
 기록은 브라우저의 IndexedDB 에 주소별로 남으므로, 같은 주소에 올려야 기존 사용자의 기록이 이어집니다.
 
 ## 개발

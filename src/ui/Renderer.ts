@@ -1,4 +1,5 @@
 import { AssetGenerator } from './AssetGenerator';
+import { assetUrl } from '../assetUrl';
 import { BoardProfile } from '../game/BoardProfile';
 import { Display } from '../display/Display';
 import { Effects } from '../fx/Effects';
@@ -58,7 +59,7 @@ export class Renderer {
     for (const f of FACES) {
       const img = new Image();
       img.onload = loaded;
-      img.src = `assets/help/${f}.webp`;
+      img.src = assetUrl(`assets/help/${f}.webp`);
       this.faces.set(f, img);
     }
   }
