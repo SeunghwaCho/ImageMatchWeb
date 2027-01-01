@@ -10,7 +10,7 @@ export type ButtonId =
   | 'pause' | 'hint' | 'mute' | 'start' | 'resume' | 'newgame' | 'tryagain' | 'win' | 'again' | 'help'
   | 'daily' | 'leave' | 'stages' | 'stages-close' | 'stages-prev' | 'stages-next' | `stage-${number}`
   | 'help-close' | 'help-prev' | 'help-next' | 'help-list' | `help-page-${number}`
-  | 'character' | `char-${string}` | 'exit-stay' | 'exit-leave';
+  | 'character' | `char-${string}` | 'exit' | 'exit-stay' | 'exit-leave';
 
 export interface Button extends Rect {
   id: ButtonId;
@@ -37,13 +37,17 @@ export interface Layout {
   info: Rect;
   /** 시간 막대. 넓은 화면에서는 세로로 선다. */
   timer: Rect;
+  /** 나가기(문) 단추의 자리: 오른쪽 위의 맨 끝. 닫을 수 있는 앱 안에서만 있다. */
+  door: Rect | null;
 }
+
+const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
 /** 판 말고 위아래로(좁은 화면), 좌우로(넓은 화면) 필요한 것까지 더한 칸 수. */
 const TALL_ROWS = 15.9, WIDE_ROWS = 12.6, WIDE_COLS = 16.4;
 
-/** 판이 더 커지는 쪽으로 놓는다. */
-export function computeLayout(width: number, height: number): Layout {
+/** 판이 더 커지는 쪽으로 놓는다. app: 앱 안이라 나가기 단추가 있는가. */
+export function computeLayout(width: number, height: number, app = false): Layout {
   const { boardWidth, boardHeight } = BoardProfile;
   const tall = Math.min(Math.floor((width - 4) / boardWidth), Math.floor(height / TALL_ROWS));
   const side = Math.min(Math.floor(width / WIDE_COLS), Math.floor(height / WIDE_ROWS));
@@ -61,7 +65,17 @@ export function computeLayout(width: number, height: number): Layout {
   const info = wide
     ? { x: timer.x - bs * 0.35 - infoW, y: startY, w: infoW, h: endY - startY }
     : { x: timer.x, y: top + bs * 0.25, w: timer.w, h: bs };
-  return { width, height, blockSize: bs, startX, startY, endX, endY, wide, info, timer };
+  let door: Rect | null = null;
+  if (app && wide) {
+    const s = clamp(bs * 1.1, 44, 64);
+    door = { x: width - s - 10, y: 10, w: s, h: s };
+  } else if (app) {
+    // 점수가 그만큼 왼쪽으로 비켜난다
+    const s = Math.min(bs, 60);
+    door = { x: info.x + info.w - s, y: info.y + (info.h - s) / 2, w: s, h: s };
+    info.w -= s + bs * 0.2;
+  }
+  return { width, height, blockSize: bs, startX, startY, endX, endY, wide, info, timer, door };
 }
 
 export const contains = (r: Rect, p: Point): boolean =>
@@ -72,8 +86,6 @@ export function cellAt(l: Layout, p: Point): Point | null {
   if (p.x < l.startX || p.x >= l.endX || p.y < l.startY || p.y >= l.endY) return null;
   return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
 }
-
-const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
 
 interface Menu {
   /** 제목과 글의 자리. */
@@ -93,13 +105,14 @@ function menu(state: GameStateValue, l: Layout, count: number): Menu {
   const h = clamp(l.height * 0.075, 44, 64);
   const step = h * 1.26;
   const buttons = step * count - (step - h);
+  const roof = l.door ? l.door.y + l.door.h + 4 : 0; // 나가기 단추의 아래부터 쓴다
   // 그림이 옆에 서면 제목이 높이를 더 쓸 수 있다
-  const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24);
+  const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24 - roof);
   // 그림은 남는 높이만큼만 커진다
-  const free = l.height - headH - buttons - 24;
+  const free = l.height - headH - buttons - 24 - roof;
   const pictureH = l.wide ? 0 : clamp(free, 0, idle ? Math.min(l.height * 0.34, (l.width - 32) * 0.72) : Math.min(l.height * 0.2, 190));
   const gap = pictureH > 0 ? 8 : 0;
-  const top = (l.height - pictureH - gap - headH - buttons) / 2;
+  const top = Math.max((l.height - pictureH - gap - headH - buttons) / 2, roof);
   const x = side + (room - w) / 2;
   const tall = Math.min(l.height * (idle ? 0.8 : 0.5), 520);
   return {
@@ -112,7 +125,8 @@ function menu(state: GameStateValue, l: Layout, count: number): Menu {
   };
 }
 
-const rowsOf = (buttons: Button[]): number => new Set(buttons.map(b => b.y)).size;
+/** 메뉴의 단추가 몇 줄인가. 나가기 단추는 메뉴의 것이 아니다. */
+const rowsOf = (buttons: Button[]): number => new Set(buttons.filter(b => b.id !== 'exit').map(b => b.y)).size;
 
 /** 메뉴 화면의 제목 자리. */
 export const menuHead = (state: GameStateValue, l: Layout, buttons: Button[]): Rect => menu(state, l, rowsOf(buttons)).head;
@@ -136,8 +150,14 @@ export function playFace(l: Layout): Rect {
   return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
 
-/** 그 상태의 화면에 있는 단추들. daily 는 오늘의 퍼즐을 하는 중인가. */
+/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가. */
 export function buttonsFor(state: GameStateValue, l: Layout, daily = false): Button[] {
+  const { door } = l;
+  const exit: Button[] = door ? [{ id: 'exit', command: { type: 'EXIT', to: 'ask' }, ...door, hit: { x: door.x - 6, y: door.y - 6, w: door.w + 12, h: door.h + 12 } }] : [];
+  return [...screenButtons(state, l, daily), ...exit];
+}
+
+function screenButtons(state: GameStateValue, l: Layout, daily: boolean): Button[] {
   if (state === GameStateType.PLAY) return playButtons(l);
 
   const start: Entry = ['start', '시작', { type: 'PLAY' }], resume: Entry = ['resume', '이어 하기', { type: 'RESUME' }];

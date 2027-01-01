@@ -63,6 +63,7 @@ npx serve .
 ## 안드로이드 앱
 
 [ImageMatch](https://github.com/chobocho/ImageMatch) 가 빌드할 때 이 저장소의 main 을 받아 `build.sh` 로 빌드하고 `release/index.html` 을 앱에 넣습니다.
+앱 안에서는 오른쪽 위 끝에 나가기(문) 단추가 있습니다. 누르면 시계를 멈추고 종료할지 묻습니다. 웹에는 없습니다.
 앱과 주고받는 약속(뒤로 가기, 종료, 옛 앱의 기록)은 `src/app/native.ts` 에 적혀 있습니다.
 
 ## 개발
@@ -121,6 +122,7 @@ src/
 python tools/make_tile_art.py <gamemaker>   # assets/tiles/*.webp
 python tools/make_sounds.py <gamemaker>     # assets/sounds/*.wav
 python tools/make_help_art.py <gamemaker>   # assets/help/*.webp, assets/buttons/help.png
+python tools/make_exit_icon.py <gamemaker>  # assets/icons/exit.png
 ```
 
 - 타일 번호의 뜻은 바꾸지 않는다: 기존 사용자의 저장에 들어 있다. 그림은 `assets/tiles/<번호>.webp` 가 있으면 그것을, 없으면 처음부터 있던 `assets/blocks` 의 것을 쓴다. 새 타일은 끝 번호 뒤에만 더한다.

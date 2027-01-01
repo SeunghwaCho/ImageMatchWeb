@@ -123,8 +123,8 @@ describe('고르는 화면', () => {
 });
 
 describe('메뉴의 그림과 게임 중의 얼굴', () => {
-  test.each(SIZES)('%s: 그림은 화면 안에 있고 제목, 단추와 겹치지 않는다', (_n, w, h) => {
-    const l = computeLayout(w, h);
+  test.each(SIZES.flatMap(([n, w, h]): [string, number, number, boolean][] => [[n, w, h, false], [`${n}, 앱`, w, h, true]]))('%s: 그림은 화면 안에 있고 제목, 단추와 겹치지 않는다', (_n, w, h, app) => {
+    const l = computeLayout(w, h, app);
     const { IDLE, PAUSE, END, GAMEOVER, NONE } = GameStateType;
     for (const state of [IDLE, PAUSE, END, GAMEOVER, NONE]) for (const daily of [false, true]) {
       const list = state === NONE ? exitButtons(l) : buttonsFor(state, l, daily);

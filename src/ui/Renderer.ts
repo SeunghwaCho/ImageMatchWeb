@@ -1,5 +1,6 @@
 import { AssetGenerator } from './AssetGenerator';
 import { assetUrl } from '../assetUrl';
+import { inApp } from '../app/native';
 import { BoardProfile, GAME_RULES, WALL } from '../game/BoardProfile';
 import { GameStateValue } from '../game/GameState';
 import { Display } from '../display/Display';
@@ -82,10 +83,15 @@ export class Renderer {
   };
 
   private logo = new Image();
+  private door = new Image();
 
   constructor(display: Display, private people: FaceArt, loaded: () => void, assets?: AssetGenerator) {
     this.logo.onload = loaded;
     this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
+    if (inApp()) {
+      this.door.onload = loaded;
+      this.door.src = assetUrl('assets/icons/exit.png');
+    }
     this.ctx = display.ctx;
     this.assets = assets ?? new AssetGenerator(50);
     this.layout = computeLayout(display.width, display.height);
@@ -148,7 +154,10 @@ export class Renderer {
         this.drawGameoverScreen(renderState);
         break;
     }
-    if (renderState.pressed) {
+    const door = renderState.buttons.find(b => b.id === 'exit');
+    const onDoor = door !== undefined && this.isPressed(door, renderState);
+    if (door) this.drawDoor(door, onDoor);
+    if (renderState.pressed && !onDoor) {
       const { x, y, w, h } = renderState.pressed;
       ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
       roundRect(ctx, x, y, w, h, Math.min(w, h) * 0.14);
@@ -157,6 +166,13 @@ export class Renderer {
     if (renderState.cursor) this.drawCursor(renderState.cursor);
     if (!covered) drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
     if (renderState.notice) this.drawNotice(renderState.notice);
+  }
+
+  /** 나가기 단추. 그림을 읽지 못했으면 × 를 적는다: 단추가 보이지 않으면 안 된다. */
+  private drawDoor(b: Rect, pressed: boolean): void {
+    const { door, ctx } = this, y = b.y + (pressed ? 2 : 0);
+    if (door.complete && door.naturalWidth > 0) ctx.drawImage(door, b.x, y, b.w, b.h);
+    else write(ctx, '×', b.x + b.w / 2, y + b.h / 2, b.h * 0.8, IVORY, 'center', 800);
   }
 
   private drawBoard(renderState: RenderState): void {
@@ -291,9 +307,10 @@ export class Renderer {
       const y = info.y + info.h * 0.5;
       const small = Math.max(12, bs * 0.3);
       const face = playFace(this.layout);
-      write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
-      write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
-      write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
+      const name = this.layout.door ? 0.6 : 0.48, rest = 0.96 - name; // 나가기 단추가 있으면 자리가 좁다
+      write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * name - face.w);
+      write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * rest);
+      write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * rest);
       const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
       ctx.save();
       ctx.font = `800 ${timer.h * 0.78}px sans-serif`;
@@ -327,7 +344,7 @@ export class Renderer {
     this.drawInfo(rs);
     const face = playFace(this.layout);
     this.people.draw(this.ctx, pickedOne(rs.roster), rs.mood, face.x, face.y, face.w);
-    for (const b of rs.buttons) this.drawPlayButton(b, rs);
+    for (const b of rs.buttons) if (b.id !== 'exit') this.drawPlayButton(b, rs);
   }
 
   private drawPlayButton(b: Button, rs: RenderState): void {
@@ -361,6 +378,7 @@ export class Renderer {
 
   private drawMenu(rs: RenderState): void {
     for (const b of rs.buttons) {
+      if (b.id === 'exit') continue;
       const cy = paintKey(this.ctx, b.x, b.y, b.w, b.h, !!b.primary, this.isPressed(b, rs));
       if (b.id === 'character') {
         const me = pickedOne(rs.roster), s = b.h * 0.78;
@@ -403,7 +421,7 @@ export class Renderer {
 
   private drawExitScreen(rs: RenderState): void {
     this.drawMe({ ...rs, state: 0 }, 'sad');
-    this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [['하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+    this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
     this.drawMenu(rs);
   }
 

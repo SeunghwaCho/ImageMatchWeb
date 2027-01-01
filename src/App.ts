@@ -81,6 +81,8 @@ export class App {
   private moodTimer = 0;
   /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
   private asking = false;
+  /** 하던 판에서 물었다. 계속하기를 고르면 바로 이어 한다. */
+  private askedInPlay = false;
   private display: Display;
   private layout: Layout;
   private renderer: Renderer;
@@ -91,8 +93,9 @@ export class App {
 
   constructor(canvas: HTMLCanvasElement) {
     this.display = new CanvasDisplay(canvas);
-    this.layout = computeLayout(this.display.width, this.display.height);
+    this.layout = computeLayout(this.display.width, this.display.height, inApp());
     this.renderer = new Renderer(this.display, this.faces, () => this.render());
+    this.renderer.setLayout(this.layout);
     this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
     this.input.blocked = true; // until the saved game is restored
     this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
@@ -107,7 +110,7 @@ export class App {
   private watchPage(): void {
     window.addEventListener('resize', () => {
       this.display.resize();
-      this.layout = computeLayout(this.display.width, this.display.height);
+      this.layout = computeLayout(this.display.width, this.display.height, inApp());
       this.renderer.setLayout(this.layout);
       this.render();
     });
@@ -189,10 +192,7 @@ export class App {
     else if (this.stages.isOpen) this.handleCommand({ type: 'STAGES', to: 'close' });
     else if (this.session.state === GameStateType.PLAY) this.handleCommand({ type: 'PAUSE' });
     else if (this.daily) this.handleCommand({ type: 'DAILY', to: 'leave' });
-    else {
-      this.asking = true;
-      this.render();
-    }
+    else this.handleCommand({ type: 'EXIT', to: 'ask' });
     return 'done';
   }
 
@@ -230,8 +230,7 @@ export class App {
     } else if (cmd.type === 'DAILY') {
       this.turnDaily(cmd.to);
     } else if (cmd.type === 'EXIT') {
-      if (cmd.to === 'leave') exitApp();
-      else this.asking = false;
+      this.answerExit(cmd.to);
     } else {
       const sound = COMMAND_SOUNDS[cmd.type];
       if (sound) this.sound.play(sound);
@@ -239,6 +238,20 @@ export class App {
       this.handleEvents(this.session.dispatch(cmd));
     }
     this.render();
+  }
+
+  /** 문 단추는 게임 중에도 눌린다: 묻는 동안 시계를 멈춘다. */
+  private answerExit(to: Extract<AppCommand, { type: 'EXIT' }>['to']): void {
+    if (to === 'leave') {
+      exitApp();
+      return;
+    }
+    this.sound.play(to === 'ask' ? 'pause' : 'click');
+    this.asking = to === 'ask';
+    if (to === 'ask') {
+      this.askedInPlay = this.session.state === GameStateType.PLAY;
+      this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+    } else if (this.askedInPlay) this.handleEvents(this.session.dispatch({ type: 'RESUME' }));
   }
 
   private turnStages(to: Extract<AppCommand, { type: 'STAGES' }>['to']): void {

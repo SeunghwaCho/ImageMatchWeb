@@ -8,11 +8,13 @@ import { buttonsFor, cellAt, computeLayout, menuHead } from '../ui/Layout';
 const SIZES: [string, number, number][] = [
   ['폴드 접힘', 360, 840], ['폴드 펼침', 884, 1104], ['FHD 가로', 1920, 1080], ['FHD 세로', 1080, 1920], ['전화기 가로', 740, 360],
 ];
+/** 앱 안에서는 나가기 단추가 있다. */
+const PLACES = SIZES.flatMap(([n, w, h]): [string, number, number, boolean][] => [[n, w, h, false], [`${n}, 앱`, w, h, true]]);
 const STATES = [GameStateType.IDLE, GameStateType.PLAY, GameStateType.PAUSE, GameStateType.END, GameStateType.GAMEOVER];
 
 describe('Layout', () => {
-  test.each(SIZES)('%s: 모든 단추가 화면 안에 있고 겹치지 않는다', (_n, w, h) => {
-    const l = computeLayout(w, h);
+  test.each(PLACES)('%s: 모든 단추가 화면 안에 있고 겹치지 않는다', (_n, w, h, app) => {
+    const l = computeLayout(w, h, app);
     for (const state of STATES) {
       const list = buttonsFor(state, l);
       for (const b of list) {
@@ -27,8 +29,8 @@ describe('Layout', () => {
     }
   });
 
-  test.each(SIZES)('%s: 판과 시간 막대와 점수 자리가 화면 안에 있고 겹치지 않는다', (_n, w, h) => {
-    const l = computeLayout(w, h);
+  test.each(PLACES)('%s: 판과 시간 막대와 점수 자리가 화면 안에 있고 겹치지 않는다', (_n, w, h, app) => {
+    const l = computeLayout(w, h, app);
     const board = { x: l.startX, y: l.startY, w: l.endX - l.startX, h: l.endY - l.startY };
     const all = [board, l.timer, l.info, ...buttonsFor(GameStateType.PLAY, l)];
     for (const r of all) {
@@ -55,6 +57,20 @@ describe('Layout', () => {
         expect(head.y + head.h).toBeLessThanOrEqual(list[0].y + 0.01);
       }
     }
+  });
+
+  test.each(SIZES)('%s: 나가기 단추는 앱에서만, 모든 화면의 오른쪽 위 같은 자리에 있다', (_n, w, h) => {
+    const l = computeLayout(w, h, true);
+    for (const state of STATES) for (const daily of [false, true]) {
+      expect(buttonsFor(state, computeLayout(w, h), daily).some(b => b.id === 'exit')).toBe(false);
+      const exit = buttonsFor(state, l, daily).find(b => b.id === 'exit')!;
+      expect(exit).toMatchObject({ ...l.door, command: { type: 'EXIT', to: 'ask' } });
+      expect(exit.hit!.w).toBeGreaterThanOrEqual(44);
+      expect(exit.x + exit.w / 2).toBeGreaterThan(w * 0.75);
+      expect(exit.y + exit.h / 2).toBeLessThan(h * 0.2);
+    }
+    // 판은 그대로다
+    expect({ ...l, door: null, info: null }).toEqual({ ...computeLayout(w, h), info: null });
   });
 
   test('칸의 가운데를 누르면 그 칸이다. 판 밖은 null', () => {
@@ -201,14 +217,15 @@ describe('InputRouter', () => {
     expect(sent).toEqual([{ type }]);
   });
 
-  test('모든 화면의 모든 단추에 글쇠만으로 갈 수 있다', () => {
+  test.each(PLACES)('%s: 모든 화면의 모든 단추에 글쇠만으로 갈 수 있다', (_n, w, h, app) => {
+    const layout = computeLayout(w, h, app);
     for (const st of STATES) {
       state = st;
       const want = buttonsFor(st, layout).map(b => b.id);
       // 길마다 처음부터 다시 걸어 닿는 곳을 모두 찾는다
       const walk = (path: number[]): string => {
         const r = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout) }), () => undefined);
-        if (st === GameStateType.PLAY) for (let i = 0; i < 9; i++) r.emit({ t: 'move', dx: 0, dy: 1 });
+        if (st === GameStateType.PLAY) for (let i = 0; i < 9; i++) r.emit({ t: 'move', dx: layout.wide ? 1 : 0, dy: layout.wide ? 0 : 1 });
         else r.emit({ t: 'move', dx: 0, dy: -1 });
         for (const m of path) r.emit({ t: 'move', dx: [1, 0, -1, 0][m], dy: [0, 1, 0, -1][m] });
         const at = r.cursorRect!;
@@ -224,6 +241,23 @@ describe('InputRouter', () => {
       }
       expect(want.filter(id => !seen.has(id))).toEqual([]);
     }
+  });
+
+  test('이긴 화면은 아무 데나 눌러도 넘어가지만, 나가기 단추는 나가기다', () => {
+    const l = computeLayout(412, 860, true), got: AppCommand[] = [];
+    const r = new InputRouter(() => ({ state: GameStateType.END, layout: l, buttons: buttonsFor(GameStateType.END, l) }), c => got.push(c));
+    const at = { x: l.door!.x + l.door!.w / 2, y: l.door!.y + l.door!.h / 2 };
+    for (const p of [at, { x: 5, y: 300 }]) { r.emit({ t: 'down', ...p }); r.emit({ t: 'up', ...p }); }
+    expect(got).toEqual([{ type: 'EXIT', to: 'ask' }, { type: 'WIN_CONTINUE' }]);
+  });
+
+  test('세로 화면의 판에서 맨 위 칸에서 위로 가면 나가기, 아래로 가면 판으로 돌아온다', () => {
+    const l = computeLayout(412, 860, true);
+    const r = new InputRouter(() => ({ state: GameStateType.PLAY, layout: l, buttons: buttonsFor(GameStateType.PLAY, l) }), () => undefined);
+    for (let i = 0; i < 7; i++) r.emit({ t: 'move', dx: 0, dy: -1 });
+    expect(r.cursorRect).toMatchObject(l.door!);
+    r.emit({ t: 'move', dx: 0, dy: 1 });
+    expect(r.cursorRect).toMatchObject({ y: l.startY, w: l.blockSize });
   });
 
   test('화면을 누르면 커서가 사라진다', () => {

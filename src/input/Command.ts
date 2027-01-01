@@ -36,5 +36,5 @@ export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'
   | { type: 'STAGES'; to: 'open' | 'close' | 'next' | 'prev' }
   /** 오늘의 퍼즐로 가거나 돌아온다. */
   | { type: 'DAILY'; to: 'open' | 'leave' }
-  /** 앱을 닫을지 묻는 화면의 답. */
-  | { type: 'EXIT'; to: 'stay' | 'leave' };
+  /** 앱을 닫을지 묻는다(문 단추). stay 와 leave 는 그 답이다. */
+  | { type: 'EXIT'; to: 'ask' | 'stay' | 'leave' };

@@ -47,11 +47,13 @@ export class Cursor {
     const lastX = BoardProfile.boardWidth - 1, lastY = BoardProfile.boardHeight - 1;
     const cell = this.cellOn(v);
     if (cell) {
-      // 단추는 넓은 화면에서는 판의 오른쪽, 아니면 아래에 있다
-      if (wide ? dx > 0 && cell.x === lastX : dy > 0 && cell.y === lastY) {
+      // 단추는 넓은 화면에서는 판의 오른쪽, 아니면 아래에 있다. 나가기만 위에 있다
+      const edge = wide ? dx > 0 && cell.x === lastX : (dy > 0 && cell.y === lastY) || (dy < 0 && cell.y === 0);
+      const there = wide ? v.buttons : v.buttons.filter(b => (b.y < startY) === dy < 0);
+      if (edge && there.length > 0) {
         this.buttonId = (wide
-          ? nearest(v.buttons, centerY, startY + (cell.y + 0.5) * bs)
-          : nearest(v.buttons, centerX, startX + (cell.x + 0.5) * bs)).id;
+          ? nearest(there, centerY, startY + (cell.y + 0.5) * bs)
+          : nearest(there, centerX, startX + (cell.x + 0.5) * bs)).id;
         return;
       }
       this.cell = { x: clamp(cell.x + dx, lastX), y: clamp(cell.y + dy, lastY) };
@@ -59,10 +61,11 @@ export class Cursor {
     }
     const at = this.buttonOn(v);
     if (!at) return;
-    if (v.state === GameStateType.PLAY && (wide ? dx < 0 : dy < 0)) {
+    const above = at.y < startY;
+    if (v.state === GameStateType.PLAY && (wide ? dx < 0 : above ? dy > 0 : dy < 0)) {
       this.cell = wide
         ? { x: lastX, y: clamp(Math.floor((centerY(at) - startY) / bs), lastY) }
-        : { x: clamp(Math.floor((centerX(at) - startX) / bs), lastX), y: lastY };
+        : { x: clamp(Math.floor((centerX(at) - startX) / bs), lastX), y: above ? 0 : lastY };
       this.buttonId = null;
       return;
     }

@@ -130,7 +130,7 @@ export const HELP_PAGES: readonly HelpPage[] = [
   { title: '쉬었다 하기', blocks: [
     say('jihee_ask', '하다가 전화가 오면 어떡해?'),
     row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
-    say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어.'),
+    say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 나가면 돼.'),
     table(
       ['한 번 더', '그 스테이지를 처음부터'],
       ['새 게임', '1 스테이지부터'],

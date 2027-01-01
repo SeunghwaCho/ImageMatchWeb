@@ -117,12 +117,15 @@ class App {
         this.moodTimer = 0;
         /** 앱을 닫을지 묻는 중이다. 웹에서는 묻지 않는다. */
         this.asking = false;
+        /** 하던 판에서 물었다. 계속하기를 고르면 바로 이어 한다. */
+        this.askedInPlay = false;
         this.frameId = null;
         this.notice = null;
         this.noticeTimer = 0;
         this.display = new CanvasDisplay(canvas);
-        this.layout = computeLayout(this.display.width, this.display.height);
+        this.layout = computeLayout(this.display.width, this.display.height, inApp());
         this.renderer = new Renderer(this.display, this.faces, () => this.render());
+        this.renderer.setLayout(this.layout);
         this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c), () => this.render());
         this.input.blocked = true; // until the saved game is restored
         this.input.listen(new PointerDevice(this.display), new KeyboardDevice(), new GamepadDevice());
@@ -135,7 +138,7 @@ class App {
     watchPage() {
         window.addEventListener('resize', () => {
             this.display.resize();
-            this.layout = computeLayout(this.display.width, this.display.height);
+            this.layout = computeLayout(this.display.width, this.display.height, inApp());
             this.renderer.setLayout(this.layout);
             this.render();
         });
@@ -226,10 +229,8 @@ class App {
             this.handleCommand({ type: 'PAUSE' });
         else if (this.daily)
             this.handleCommand({ type: 'DAILY', to: 'leave' });
-        else {
-            this.asking = true;
-            this.render();
-        }
+        else
+            this.handleCommand({ type: 'EXIT', to: 'ask' });
         return 'done';
     }
     view() {
@@ -272,10 +273,7 @@ class App {
             this.turnDaily(cmd.to);
         }
         else if (cmd.type === 'EXIT') {
-            if (cmd.to === 'leave')
-                exitApp();
-            else
-                this.asking = false;
+            this.answerExit(cmd.to);
         }
         else {
             const sound = COMMAND_SOUNDS[cmd.type];
@@ -286,6 +284,21 @@ class App {
             this.handleEvents(this.session.dispatch(cmd));
         }
         this.render();
+    }
+    /** 문 단추는 게임 중에도 눌린다: 묻는 동안 시계를 멈춘다. */
+    answerExit(to) {
+        if (to === 'leave') {
+            exitApp();
+            return;
+        }
+        this.sound.play(to === 'ask' ? 'pause' : 'click');
+        this.asking = to === 'ask';
+        if (to === 'ask') {
+            this.askedInPlay = this.session.state === GameStateType.PLAY;
+            this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+        }
+        else if (this.askedInPlay)
+            this.handleEvents(this.session.dispatch({ type: 'RESUME' }));
     }
     turnStages(to) {
         this.sound.play(to === 'close' ? 'pause' : 'click');
@@ -1713,7 +1726,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.2.0',
+    versionName: '1.2.1',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -3501,7 +3514,7 @@ const HELP_PAGES = [
     { title: '쉬었다 하기', blocks: [
             say('jihee_ask', '하다가 전화가 오면 어떡해?'),
             row({ k: 'button', id: 'pause', label: '잠깐 멈추기' }),
-            say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어.'),
+            say('bohee_tip', '멈춤 단추를 눌러. 그냥 나가도 저절로 멈추고 저장돼. 다음에 열면 하던 데서 이어 할 수 있어. 앱에서는 오른쪽 위의 문 단추로 나가면 돼.'),
             table(['한 번 더', '그 스테이지를 처음부터'], ['새 게임', '1 스테이지부터'], ['스테이지', '지나온 스테이지 고르기']),
             say('bohee_happy', `${COMBO_MS / 1000}초 안에 이어서 맞히면 콤보야! 점수는 그대로지만 소리가 점점 신나져.`),
         ] },
@@ -3688,10 +3701,11 @@ __modules['ui/Layout'] = function(exports) {
 // 화면 배치: 판과 단추가 어디에 있는가. 그리는 쪽(Renderer)과 누르는 쪽(InputRouter)이 같은 값을 쓴다.
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GameStateType = __require('game/GameState').GameStateType;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 /** 판 말고 위아래로(좁은 화면), 좌우로(넓은 화면) 필요한 것까지 더한 칸 수. */
 const TALL_ROWS = 15.9, WIDE_ROWS = 12.6, WIDE_COLS = 16.4;
-/** 판이 더 커지는 쪽으로 놓는다. */
-function computeLayout(width, height) {
+/** 판이 더 커지는 쪽으로 놓는다. app: 앱 안이라 나가기 단추가 있는가. */
+function computeLayout(width, height, app = false) {
     const { boardWidth, boardHeight } = BoardProfile;
     const tall = Math.min(Math.floor((width - 4) / boardWidth), Math.floor(height / TALL_ROWS));
     const side = Math.min(Math.floor(width / WIDE_COLS), Math.floor(height / WIDE_ROWS));
@@ -3709,7 +3723,18 @@ function computeLayout(width, height) {
     const info = wide
         ? { x: timer.x - bs * 0.35 - infoW, y: startY, w: infoW, h: endY - startY }
         : { x: timer.x, y: top + bs * 0.25, w: timer.w, h: bs };
-    return { width, height, blockSize: bs, startX, startY, endX, endY, wide, info, timer };
+    let door = null;
+    if (app && wide) {
+        const s = clamp(bs * 1.1, 44, 64);
+        door = { x: width - s - 10, y: 10, w: s, h: s };
+    }
+    else if (app) {
+        // 점수가 그만큼 왼쪽으로 비켜난다
+        const s = Math.min(bs, 60);
+        door = { x: info.x + info.w - s, y: info.y + (info.h - s) / 2, w: s, h: s };
+        info.w -= s + bs * 0.2;
+    }
+    return { width, height, blockSize: bs, startX, startY, endX, endY, wide, info, timer, door };
 }
 const contains = (r, p) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
 /** 그 점에 있는 판의 칸. 판 밖이면 null. */
@@ -3718,7 +3743,6 @@ function cellAt(l, p) {
         return null;
     return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
 }
-const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 /** 메뉴 화면: 위에서부터 그림, 제목, 단추 count 줄. 넓은 화면에서는 그림이 왼쪽 절반에 따로 선다. */
 function menu(state, l, count) {
     const idle = state === GameStateType.IDLE;
@@ -3728,13 +3752,14 @@ function menu(state, l, count) {
     const h = clamp(l.height * 0.075, 44, 64);
     const step = h * 1.26;
     const buttons = step * count - (step - h);
+    const roof = l.door ? l.door.y + l.door.h + 4 : 0; // 나가기 단추의 아래부터 쓴다
     // 그림이 옆에 서면 제목이 높이를 더 쓸 수 있다
-    const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24);
+    const headH = Math.min(clamp(l.height * (l.wide ? 0.38 : idle ? 0.22 : 0.25), 84, 230), l.height - buttons - 24 - roof);
     // 그림은 남는 높이만큼만 커진다
-    const free = l.height - headH - buttons - 24;
+    const free = l.height - headH - buttons - 24 - roof;
     const pictureH = l.wide ? 0 : clamp(free, 0, idle ? Math.min(l.height * 0.34, (l.width - 32) * 0.72) : Math.min(l.height * 0.2, 190));
     const gap = pictureH > 0 ? 8 : 0;
-    const top = (l.height - pictureH - gap - headH - buttons) / 2;
+    const top = Math.max((l.height - pictureH - gap - headH - buttons) / 2, roof);
     const x = side + (room - w) / 2;
     const tall = Math.min(l.height * (idle ? 0.8 : 0.5), 520);
     return {
@@ -3746,7 +3771,8 @@ function menu(state, l, count) {
         },
     };
 }
-const rowsOf = (buttons) => new Set(buttons.map(b => b.y)).size;
+/** 메뉴의 단추가 몇 줄인가. 나가기 단추는 메뉴의 것이 아니다. */
+const rowsOf = (buttons) => new Set(buttons.filter(b => b.id !== 'exit').map(b => b.y)).size;
 /** 메뉴 화면의 제목 자리. */
 const menuHead = (state, l, buttons) => menu(state, l, rowsOf(buttons)).head;
 /** 메뉴 화면의 그림 자리. */
@@ -3767,8 +3793,13 @@ function playFace(l) {
     const s = Math.min(bs * 1.9, info.w);
     return { x: info.x + info.w - s, y: info.y + info.h - s, w: s, h: s };
 }
-/** 그 상태의 화면에 있는 단추들. daily 는 오늘의 퍼즐을 하는 중인가. */
+/** 그 상태의 화면에 있는 단추들. 나가기 단추는 맨 끝이다. daily 는 오늘의 퍼즐을 하는 중인가. */
 function buttonsFor(state, l, daily = false) {
+    const { door } = l;
+    const exit = door ? [{ id: 'exit', command: { type: 'EXIT', to: 'ask' }, ...door, hit: { x: door.x - 6, y: door.y - 6, w: door.w + 12, h: door.h + 12 } }] : [];
+    return [...screenButtons(state, l, daily), ...exit];
+}
+function screenButtons(state, l, daily) {
     if (state === GameStateType.PLAY)
         return playButtons(l);
     const start = ['start', '시작', { type: 'PLAY' }], resume = ['resume', '이어 하기', { type: 'RESUME' }];
@@ -3806,11 +3837,11 @@ function playButtons(l) {
     return place.map(([[id, text, command], x, bw]) => ({ id, text, command, x, y, w: bw, h }));
 }
 //# sourceMappingURL=Layout.js.map
+  try { exports.clamp = clamp; } catch(e) {}
   try { exports.TALL_ROWS = TALL_ROWS; } catch(e) {}
   try { exports.computeLayout = computeLayout; } catch(e) {}
   try { exports.contains = contains; } catch(e) {}
   try { exports.cellAt = cellAt; } catch(e) {}
-  try { exports.clamp = clamp; } catch(e) {}
   try { exports.menu = menu; } catch(e) {}
   try { exports.rowsOf = rowsOf; } catch(e) {}
   try { exports.menuHead = menuHead; } catch(e) {}
@@ -3818,6 +3849,7 @@ function playButtons(l) {
   try { exports.exitButtons = exitButtons; } catch(e) {}
   try { exports.playFace = playFace; } catch(e) {}
   try { exports.buttonsFor = buttonsFor; } catch(e) {}
+  try { exports.screenButtons = screenButtons; } catch(e) {}
   try { exports.playButtons = playButtons; } catch(e) {}
 };
 
@@ -3859,11 +3891,13 @@ class Cursor {
         const lastX = BoardProfile.boardWidth - 1, lastY = BoardProfile.boardHeight - 1;
         const cell = this.cellOn(v);
         if (cell) {
-            // 단추는 넓은 화면에서는 판의 오른쪽, 아니면 아래에 있다
-            if (wide ? dx > 0 && cell.x === lastX : dy > 0 && cell.y === lastY) {
+            // 단추는 넓은 화면에서는 판의 오른쪽, 아니면 아래에 있다. 나가기만 위에 있다
+            const edge = wide ? dx > 0 && cell.x === lastX : (dy > 0 && cell.y === lastY) || (dy < 0 && cell.y === 0);
+            const there = wide ? v.buttons : v.buttons.filter(b => (b.y < startY) === dy < 0);
+            if (edge && there.length > 0) {
                 this.buttonId = (wide
-                    ? nearest(v.buttons, centerY, startY + (cell.y + 0.5) * bs)
-                    : nearest(v.buttons, centerX, startX + (cell.x + 0.5) * bs)).id;
+                    ? nearest(there, centerY, startY + (cell.y + 0.5) * bs)
+                    : nearest(there, centerX, startX + (cell.x + 0.5) * bs)).id;
                 return;
             }
             this.cell = { x: clamp(cell.x + dx, lastX), y: clamp(cell.y + dy, lastY) };
@@ -3872,10 +3906,11 @@ class Cursor {
         const at = this.buttonOn(v);
         if (!at)
             return;
-        if (v.state === GameStateType.PLAY && (wide ? dx < 0 : dy < 0)) {
+        const above = at.y < startY;
+        if (v.state === GameStateType.PLAY && (wide ? dx < 0 : above ? dy > 0 : dy < 0)) {
             this.cell = wide
                 ? { x: lastX, y: clamp(Math.floor((centerY(at) - startY) / bs), lastY) }
-                : { x: clamp(Math.floor((centerX(at) - startX) / bs), lastX), y: lastY };
+                : { x: clamp(Math.floor((centerX(at) - startX) / bs), lastX), y: above ? 0 : lastY };
             this.buttonId = null;
             return;
         }
@@ -4520,6 +4555,7 @@ AssetGenerator.SYMBOLS = [
 __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var assetUrl = __require('assetUrl').assetUrl;
+var inApp = __require('app/native').inApp;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GAME_RULES = __require('game/BoardProfile').GAME_RULES;
 var WALL = __require('game/BoardProfile').WALL;
@@ -4560,8 +4596,13 @@ class Renderer {
             face: (f) => { const img = this.faces.get(f); return img?.complete && img.naturalWidth > 0 ? img : undefined; },
         };
         this.logo = new Image();
+        this.door = new Image();
         this.logo.onload = loaded;
         this.logo.src = assetUrl('assets/logo/imagematch_logo.webp');
+        if (inApp()) {
+            this.door.onload = loaded;
+            this.door.src = assetUrl('assets/icons/exit.png');
+        }
         this.ctx = display.ctx;
         this.assets = assets ?? new AssetGenerator(50);
         this.layout = computeLayout(display.width, display.height);
@@ -4622,7 +4663,11 @@ class Renderer {
                 this.drawGameoverScreen(renderState);
                 break;
         }
-        if (renderState.pressed) {
+        const door = renderState.buttons.find(b => b.id === 'exit');
+        const onDoor = door !== undefined && this.isPressed(door, renderState);
+        if (door)
+            this.drawDoor(door, onDoor);
+        if (renderState.pressed && !onDoor) {
             const { x, y, w, h } = renderState.pressed;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
             roundRect(ctx, x, y, w, h, Math.min(w, h) * 0.14);
@@ -4634,6 +4679,14 @@ class Renderer {
             drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
         if (renderState.notice)
             this.drawNotice(renderState.notice);
+    }
+    /** 나가기 단추. 그림을 읽지 못했으면 × 를 적는다: 단추가 보이지 않으면 안 된다. */
+    drawDoor(b, pressed) {
+        const { door, ctx } = this, y = b.y + (pressed ? 2 : 0);
+        if (door.complete && door.naturalWidth > 0)
+            ctx.drawImage(door, b.x, y, b.w, b.h);
+        else
+            write(ctx, '×', b.x + b.w / 2, y + b.h / 2, b.h * 0.8, IVORY, 'center', 800);
     }
     drawBoard(renderState) {
         const ctx = this.ctx;
@@ -4758,9 +4811,10 @@ class Renderer {
             const y = info.y + info.h * 0.5;
             const small = Math.max(12, bs * 0.3);
             const face = playFace(this.layout);
-            write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * 0.48 - face.w);
-            write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * 0.48);
-            write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * 0.48);
+            const name = this.layout.door ? 0.6 : 0.48, rest = 0.96 - name; // 나가기 단추가 있으면 자리가 좁다
+            write(ctx, stageName(rs), face.x + face.w + bs * 0.15, y, bs * 0.5, IVORY, 'left', 800, info.w * name - face.w);
+            write(ctx, number(rs.score), info.x + info.w, y - bs * 0.17, bs * 0.52, GOLD, 'right', 800, info.w * rest);
+            write(ctx, rs.daily ? dayName(rs.daily) : `최고 ${number(rs.highScore)}`, info.x + info.w, y + bs * 0.3, small, SOFT, 'right', 600, info.w * rest);
             const cx = timer.x + timer.w / 2, cy = timer.y + timer.h / 2 + 1;
             ctx.save();
             ctx.font = `800 ${timer.h * 0.78}px sans-serif`;
@@ -4797,7 +4851,8 @@ class Renderer {
         const face = playFace(this.layout);
         this.people.draw(this.ctx, pickedOne(rs.roster), rs.mood, face.x, face.y, face.w);
         for (const b of rs.buttons)
-            this.drawPlayButton(b, rs);
+            if (b.id !== 'exit')
+                this.drawPlayButton(b, rs);
     }
     drawPlayButton(b, rs) {
         const ctx = this.ctx;
@@ -4831,6 +4886,8 @@ class Renderer {
     }
     drawMenu(rs) {
         for (const b of rs.buttons) {
+            if (b.id === 'exit')
+                continue;
             const cy = paintKey(this.ctx, b.x, b.y, b.w, b.h, !!b.primary, this.isPressed(b, rs));
             if (b.id === 'character') {
                 const me = pickedOne(rs.roster), s = b.h * 0.78;
@@ -4870,7 +4927,7 @@ class Renderer {
     }
     drawExitScreen(rs) {
         this.drawMe({ ...rs, state: 0 }, 'sad');
-        this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [['하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
+        this.drawHead({ ...rs, state: 0 }, '게임을 종료할까요?', IVORY, [[rs.daily ? '하던 오늘의 퍼즐은 저장되지 않아요' : '하던 판은 저장돼서 이어 할 수 있어요', SOFT]]);
         this.drawMenu(rs);
     }
     drawIdleScreen(rs) {
