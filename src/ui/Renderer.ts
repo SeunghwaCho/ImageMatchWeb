@@ -1,14 +1,9 @@
 import { AssetGenerator } from './AssetGenerator';
 import { BoardProfile } from '../game/BoardProfile';
 import { Display } from '../display/Display';
+import { Effects } from '../fx/Effects';
+import { drawEffects } from '../fx/drawEffects';
 import { Button, Layout, Rect, computeLayout } from './Layout';
-
-export interface MatchAnimationData {
-  clickX: number;
-  clickY: number;
-  matchedBlocks: { x: number; y: number; type: number }[];
-  progress: number;
-}
 
 export interface RenderState {
   board: number[][];
@@ -22,9 +17,13 @@ export interface RenderState {
   maxTime: number;
   hintCount: number;
   hintBlocks: { x: number; y: number; type: number }[];
-  matchAnimation: MatchAnimationData | null;
   muted: boolean;
   buttons: Button[];
+  fx: Effects;
+  /** 프레임의 시각(performance.now). */
+  now: number;
+  /** 지금 누르고 있는 자리. */
+  pressed: Rect | null;
   /** 글쇠·조이패드의 커서 자리. */
   cursor: Rect | null;
   /** 잠깐 보이는 알림. */
@@ -80,7 +79,13 @@ export class Renderer {
         this.drawGameoverScreen(renderState);
         break;
     }
+    if (renderState.pressed) {
+      const { x, y, w, h } = renderState.pressed;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillRect(x, y, w, h);
+    }
     if (renderState.cursor) this.drawCursor(renderState.cursor);
+    drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
     if (renderState.notice) this.drawNotice(renderState.notice);
   }
 
@@ -105,7 +110,9 @@ export class Renderer {
         if (board[i] && board[i][j] !== 0) {
           const x = startX + j * bs;
           const y = startY + i * bs;
-          ctx.drawImage(this.assets.getBlockImage(board[i][j]), x, y, bs, bs);
+          const s = bs * renderState.fx.scaleAt(renderState.now, j, i);
+          const shift = bs * renderState.fx.shiftAt(renderState.now, j, i);
+          ctx.drawImage(this.assets.getBlockImage(board[i][j]), x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
         }
       }
     }
@@ -292,200 +299,11 @@ export class Renderer {
     );
   }
 
-  private drawMatchAnimation(rs: RenderState): void {
-    const anim = rs.matchAnimation;
-    if (!anim) return;
-
-    const ctx = this.ctx;
-    const bs = this.layout.blockSize;
-    const { startX, startY } = this.layout;
-    const { clickX, clickY, matchedBlocks, progress } = anim;
-
-    const cx = startX + clickX * bs + bs / 2;
-    const cy = startY + clickY * bs + bs / 2;
-
-    // Phase 1 (0.0 - 0.4): Path appears
-    if (progress <= 0.4) {
-      const phase1 = progress / 0.4; // 0 to 1
-
-      // Pulsing circle at click position
-      ctx.save();
-      const pulseRadius = bs * 0.3 + Math.sin(phase1 * Math.PI * 4) * bs * 0.1;
-      ctx.shadowBlur = 15;
-      ctx.shadowColor = '#00FFFF';
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(cx, cy, pulseRadius, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.shadowColor = 'transparent';
-      ctx.restore();
-
-      // Animated lines from click to each matched block
-      for (const block of matchedBlocks) {
-        const bx = startX + block.x * bs + bs / 2;
-        const by = startY + block.y * bs + bs / 2;
-
-        const dx = bx - cx;
-        const dy = by - cy;
-        const endLineX = cx + dx * phase1;
-        const endLineY = cy + dy * phase1;
-
-        ctx.save();
-        ctx.shadowBlur = 10;
-        ctx.shadowColor = '#00FFFF';
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(endLineX, endLineY);
-        ctx.stroke();
-
-        // Endpoint circles at connection points
-        ctx.fillStyle = '#00FFFF';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(endLineX, endLineY, 5, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.shadowBlur = 0;
-        ctx.shadowColor = 'transparent';
-        ctx.restore();
-      }
-    }
-
-    // Phase 2 (0.4 - 0.7): Blocks highlight
-    if (progress > 0.4 && progress <= 0.7) {
-      const phase2 = (progress - 0.4) / 0.3; // 0 to 1
-
-      // Fully drawn lines
-      for (const block of matchedBlocks) {
-        const bx = startX + block.x * bs + bs / 2;
-        const by = startY + block.y * bs + bs / 2;
-
-        ctx.save();
-        ctx.shadowBlur = 10;
-        ctx.shadowColor = '#00FFFF';
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
-
-        // Endpoint circles
-        ctx.fillStyle = '#00FFFF';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(bx, by, 6, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.shadowBlur = 0;
-        ctx.shadowColor = 'transparent';
-        ctx.restore();
-      }
-
-      // Pulsing highlight on matched blocks
-      const pulseAlpha = 0.4 + Math.sin(phase2 * Math.PI * 3) * 0.3;
-      for (const block of matchedBlocks) {
-        const bx = startX + block.x * bs;
-        const by = startY + block.y * bs;
-
-        ctx.save();
-        ctx.strokeStyle = `rgba(255, 255, 255, ${pulseAlpha})`;
-        ctx.lineWidth = 3;
-        ctx.strokeRect(bx + 2, by + 2, bs - 4, bs - 4);
-
-        // Flash effect
-        ctx.fillStyle = `rgba(255, 255, 255, ${pulseAlpha * 0.3})`;
-        ctx.fillRect(bx, by, bs, bs);
-        ctx.restore();
-      }
-
-      // Click circle still visible
-      ctx.save();
-      ctx.shadowBlur = 15;
-      ctx.shadowColor = '#00FFFF';
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(cx, cy, bs * 0.3, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.shadowBlur = 0;
-      ctx.shadowColor = 'transparent';
-      ctx.restore();
-    }
-
-    // Phase 3 (0.7 - 1.0): Blocks fade and shrink
-    if (progress > 0.7) {
-      const phase3 = (progress - 0.7) / 0.3; // 0 to 1
-
-      // Fading lines
-      const lineAlpha = 1.0 - phase3;
-      for (const block of matchedBlocks) {
-        const bx = startX + block.x * bs + bs / 2;
-        const by = startY + block.y * bs + bs / 2;
-
-        ctx.save();
-        ctx.globalAlpha = lineAlpha;
-        ctx.shadowBlur = 10 * lineAlpha;
-        ctx.shadowColor = '#00FFFF';
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.moveTo(cx, cy);
-        ctx.lineTo(bx, by);
-        ctx.stroke();
-
-        // Fading endpoint circles
-        ctx.fillStyle = '#00FFFF';
-        ctx.beginPath();
-        ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.beginPath();
-        ctx.arc(bx, by, 6, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.shadowBlur = 0;
-        ctx.shadowColor = 'transparent';
-        ctx.restore();
-      }
-
-      // Shrinking and fading blocks
-      const scale = 1.0 - phase3;
-      const alpha = 1.0 - phase3;
-      for (const block of matchedBlocks) {
-        const bx = startX + block.x * bs;
-        const by = startY + block.y * bs;
-        const centerX = bx + bs / 2;
-        const centerY = by + bs / 2;
-
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.translate(centerX, centerY);
-        ctx.scale(scale, scale);
-        ctx.translate(-centerX, -centerY);
-        ctx.drawImage(this.assets.getBlockImage(block.type), bx, by, bs, bs);
-        ctx.restore();
-      }
-    }
-  }
-
   private drawPlayScreen(rs: RenderState): void {
     this.drawBoard(rs);
     this.drawTimerBar(rs);
     this.drawScore(rs);
     this.drawStageAndButtons(rs);
-
-    // Match animation overlay
-    if (rs.matchAnimation) {
-      this.drawMatchAnimation(rs);
-    }
   }
 
   private drawIdleScreen(rs: RenderState): void {

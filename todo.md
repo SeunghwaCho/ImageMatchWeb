@@ -58,9 +58,9 @@
 
 ## 5. 손맛과 이펙트 (요청 3)
 
-- [ ] `gostop` 의 `eventfx.ts`, `fxclock.ts`, `animations.ts` 를 참고: 타격 정지, 파편, 흔들림, 콤보, 진동
-- [ ] 난희 타일이 나올 때의 연출
-- [ ] 움직임 줄이기 설정(`prefers-reduced-motion`)을 따른다
+- [x] `gostop` 의 `eventfx.ts`, `fxclock.ts`, `animations.ts` 를 참고: 타격 정지, 파편, 흔들림, 콤보, 진동
+- [x] 난희 타일이 나올 때의 연출
+- [x] 움직임 줄이기 설정(`prefers-reduced-motion`)을 따른다
 
 ## 6. 도움말 (요청 4)
 

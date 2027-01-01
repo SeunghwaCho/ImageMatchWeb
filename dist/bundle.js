@@ -28,10 +28,12 @@ window.addEventListener('DOMContentLoaded', () => {
 // --- App.js ---
 __modules['App'] = function(exports) {
 // 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
-var MatchAnimation = __require('app/MatchAnimation').MatchAnimation;
 var SecondTimer = __require('app/SecondTimer').SecondTimer;
+var buzz = __require('app/haptics').buzz;
 var SoundManager = __require('audio/SoundManager').SoundManager;
 var CanvasDisplay = __require('display/Display').CanvasDisplay;
+var Combo = __require('fx/Combo').Combo;
+var Effects = __require('fx/Effects').Effects;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 var GameSession = __require('game/GameSession').GameSession;
 var GameStateType = __require('game/GameState').GameStateType;
@@ -46,6 +48,9 @@ var buttonsFor = __require('ui/Layout').buttonsFor;
 var computeLayout = __require('ui/Layout').computeLayout;
 var Renderer = __require('ui/Renderer').Renderer;
 const NOTICE_MS = 2200;
+const COMBO_SOUNDS = ['combo_1', 'combo_2', 'combo_3', 'combo_4', 'combo_5'];
+/** 마지막 짝이 터지는 것을 보여 준 뒤에 이긴 화면으로 간다. */
+const CLEAR_PAUSE_MS = 480;
 const COMMAND_SOUNDS = {
     PLAY: 'start', PAUSE: 'pause', RESUME: 'click', NEW_GAME: 'click', TRY_AGAIN: 'click', CHALLENGE: 'click', WIN_CONTINUE: 'click',
 };
@@ -55,7 +60,13 @@ class App {
         this.saves = new SaveKeeper(new GameStorage());
         this.sound = new SoundManager();
         this.timer = new SecondTimer(() => this.onSecond());
-        this.matchAnimation = new MatchAnimation();
+        this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+        this.fx = new Effects(() => this.reducedMotion.matches);
+        this.combo = new Combo();
+        /** 짝이 날아가는 동안 보여 줄 판. 그사이 다시 섞인 판이 미리 보이지 않게 한다. */
+        this.shownBoard = null;
+        /** 짝의 연출이 끝나지 않아 시계가 기다린다. */
+        this.matching = false;
         this.frameId = null;
         this.notice = null;
         this.noticeTimer = 0;
@@ -110,7 +121,10 @@ class App {
         return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
     }
     handleCommand(cmd) {
-        if (cmd.type === 'MUTE_TOGGLE') {
+        if (cmd.type === 'CURSOR_MOVED') {
+            this.sound.play('cursor');
+        }
+        else if (cmd.type === 'MUTE_TOGGLE') {
             this.sound.toggleMute();
         }
         else if (cmd.type === 'NOTICE') {
@@ -133,63 +147,148 @@ class App {
         }, NOTICE_MS);
     }
     onSecond() {
-        if (this.matchAnimation.running)
+        if (this.matching)
             return; // the clock waits for the animation
         this.handleEvents(this.session.tick());
         this.render();
     }
     handleEvents(events) {
         for (const e of events) {
+            const now = performance.now();
             switch (e.t) {
                 case 'matched':
-                    this.sound.play('hit_2');
-                    this.sound.play('combo_1', 0.03);
-                    if (e.timeGain > e.blocks.length)
-                        this.sound.play('item_time', 0.12);
-                    if (e.hintGain > 0)
-                        this.sound.play('item_hint', 0.12);
-                    this.input.blocked = true;
-                    this.matchAnimation.start(e.x, e.y, e.blocks, () => this.render(), () => {
-                        this.input.blocked = false;
-                        this.handleEvents(this.session.finish());
-                        this.render();
-                    });
+                    this.startMatch(e, events.find((o) => o.t === 'reshuffled'));
                     break;
                 case 'missed':
+                    this.combo.reset();
                     this.sound.play('miss');
+                    this.fx.refuse(now, e.x, e.y);
+                    this.fx.text(now, e.x, e.y, '-1초', '#ff8a80', 0.42);
+                    this.shake(2, 140);
+                    this.buzz(28);
                     break;
                 case 'hint':
-                    this.sound.play('hint');
+                    this.sound.play(e.shown ? 'hint' : 'cursor');
                     break;
                 case 'timeLow':
                     this.sound.play('tick');
                     break;
                 case 'reshuffled':
-                    this.sound.play(e.nanhee ? 'nanhee' : 'reshuffle', 0.2);
-                    break;
+                    break; // shown when the pair lands
                 case 'state':
-                    if (e.state === GameStateType.PLAY)
-                        this.timer.start();
-                    else
-                        this.timer.stop();
-                    if (e.state === GameStateType.END)
-                        this.sound.play('win');
-                    if (e.state === GameStateType.GAMEOVER)
-                        this.sound.play('gameover');
-                    this.saveGame();
+                    this.enter(e.state);
                     break;
             }
         }
+    }
+    enter(state) {
+        const now = performance.now();
+        if (state === GameStateType.PLAY)
+            this.timer.start();
+        else
+            this.timer.stop();
+        if (state === GameStateType.IDLE) {
+            this.fx.clear();
+            this.combo.reset();
+            this.shownBoard = null;
+        }
+        if (state === GameStateType.END) {
+            this.sound.play('win');
+            this.fx.clear(); // the last pair's words would lie over the result
+            this.fx.celebrate(now);
+            this.buzz(60);
+        }
+        if (state === GameStateType.GAMEOVER) {
+            this.sound.play('gameover');
+            this.fx.clear();
+            this.shake(8, 420);
+            this.buzz(80);
+        }
+        this.saveGame();
+    }
+    /** 짝이 누른 칸으로 날아가 부딪힌다. 점수와 판은 이미 바뀌어 있고 여기서는 보여 주기만 한다. */
+    startMatch(m, reshuffled) {
+        this.matching = true;
+        this.input.blocked = true;
+        this.shownBoard = reshuffled?.before ?? null;
+        this.fx.fly(performance.now(), m.x, m.y, m.blocks, () => this.land(m, reshuffled));
+    }
+    land(m, reshuffled) {
+        const now = performance.now();
+        const combo = this.combo.hit(now);
+        const power = Math.min(3, Math.ceil(combo / 2) + (m.blocks.length > 2 ? 1 : 0));
+        this.sound.play(power === 1 ? 'hit_1' : power === 2 ? 'hit_2' : 'hit_3');
+        this.sound.play(COMBO_SOUNDS[Math.min(combo, COMBO_SOUNDS.length) - 1], 0.02);
+        this.fx.impact(now, m.x, m.y, power);
+        this.shake(1 + 1.6 * power, 120 + 50 * power, power === 3 ? 0.012 : 0);
+        this.buzz(8 + 8 * power);
+        this.fx.text(now, m.x, m.y, `+${m.scoreGain}`, '#ffffff', 0.46);
+        if (combo > 1)
+            this.fx.text(now, m.x, m.y - 0.75, `${combo} 콤보!`, '#ffd23c', Math.min(0.9, 0.5 + 0.06 * combo));
+        if (m.timeGain > m.blocks.length) {
+            this.sound.play('item_time', 0.12);
+            this.fx.text(now, m.x, m.y + 0.6, `+${m.timeGain}초`, '#7fe7ff', 0.5, 90);
+        }
+        if (m.hintGain > 0) {
+            this.sound.play('item_hint', 0.12);
+            this.fx.text(now, m.x, m.y + 1.2, `힌트 +${m.hintGain}`, '#b6ff9a', 0.5, 160);
+        }
+        this.shownBoard = null;
+        if (reshuffled)
+            this.showNewBoard(now, reshuffled.nanhee);
+        if (m.cleared) {
+            window.setTimeout(() => {
+                this.handleEvents(this.session.finish());
+                this.release();
+            }, CLEAR_PAUSE_MS);
+        }
+        else {
+            this.release();
+        }
+    }
+    release() {
+        this.matching = false;
+        this.input.blocked = false; // may send the cell picked meanwhile
+        this.render();
+    }
+    showNewBoard(now, nanhee) {
+        const cells = this.tilesOnBoard();
+        this.fx.popIn(now, cells);
+        if (!nanhee) {
+            this.sound.play('reshuffle', 0.12);
+            this.fx.announce(now, '다시 섞기!', '#7fe7ff');
+            return;
+        }
+        this.sound.play('nanhee', 0.12);
+        this.fx.announce(now, '난희 등장!', '#e3a6ff');
+        for (const c of cells)
+            if (c.type === BoardProfile.NANHEE)
+                this.fx.sparkle(now, c.x, c.y);
+    }
+    tilesOnBoard() {
+        return this.session.model.getBoard().getBoard()
+            .flatMap((row, y) => row.map((type, x) => ({ x, y, type })))
+            .filter(t => t.type !== 0);
+    }
+    shake(amp, ms, punch = 0) {
+        if (!this.reducedMotion.matches)
+            this.display.shake(amp, ms, punch);
+    }
+    buzz(ms) {
+        if (!this.sound.muted)
+            buzz(ms);
     }
     render() {
         if (this.frameId !== null)
             return;
         this.frameId = requestAnimationFrame(() => {
             this.frameId = null;
+            const now = performance.now();
+            const moving = this.fx.update(now);
             const game = this.session.model;
             const { state, buttons } = this.view();
             this.renderer.render({
-                board: game.getBoard().getBoard(),
+                board: this.shownBoard ?? game.getBoard().getBoard(),
                 boardWidth: BoardProfile.boardWidth,
                 boardHeight: BoardProfile.boardHeight,
                 state,
@@ -200,12 +299,16 @@ class App {
                 maxTime: 60,
                 hintCount: game.getHintCount(),
                 hintBlocks: game.getBoard().getHintBlocks().map(({ x, y, type }) => ({ x, y, type })),
-                matchAnimation: this.matchAnimation.data,
                 muted: this.sound.muted,
                 buttons,
+                fx: this.fx,
+                now,
+                pressed: this.input.pressedRect,
                 cursor: this.input.cursorRect,
                 notice: this.notice,
             });
+            if (moving)
+                this.render();
         });
     }
     async saveGame() {
@@ -219,40 +322,10 @@ class App {
 }
 //# sourceMappingURL=App.js.map
   try { exports.NOTICE_MS = NOTICE_MS; } catch(e) {}
+  try { exports.COMBO_SOUNDS = COMBO_SOUNDS; } catch(e) {}
+  try { exports.CLEAR_PAUSE_MS = CLEAR_PAUSE_MS; } catch(e) {}
   try { exports.COMMAND_SOUNDS = COMMAND_SOUNDS; } catch(e) {}
   try { exports.App = App; } catch(e) {}
-};
-
-// --- app/MatchAnimation.js ---
-__modules['app/MatchAnimation'] = function(exports) {
-const DURATION = 450; // ms
-/** 지운 짝이 이어졌다 사라지는 연출의 시간을 잰다. 그리기는 Renderer 가 한다. */
-class MatchAnimation {
-    constructor() {
-        this.data = null;
-    }
-    get running() { return this.data !== null; }
-    start(clickX, clickY, matchedBlocks, onFrame, onDone) {
-        const startTime = performance.now();
-        this.data = { clickX, clickY, matchedBlocks, progress: 0 };
-        const step = (now) => {
-            const progress = Math.max(0, Math.min(1, (now - startTime) / DURATION));
-            if (progress < 1) {
-                this.data = { clickX, clickY, matchedBlocks, progress };
-                onFrame();
-                requestAnimationFrame(step);
-            }
-            else {
-                this.data = null;
-                onDone();
-            }
-        };
-        requestAnimationFrame(step);
-    }
-}
-//# sourceMappingURL=MatchAnimation.js.map
-  try { exports.DURATION = DURATION; } catch(e) {}
-  try { exports.MatchAnimation = MatchAnimation; } catch(e) {}
 };
 
 // --- app/SecondTimer.js ---
@@ -276,6 +349,29 @@ class SecondTimer {
 }
 //# sourceMappingURL=SecondTimer.js.map
   try { exports.SecondTimer = SecondTimer; } catch(e) {}
+};
+
+// --- app/haptics.js ---
+__modules['app/haptics'] = function(exports) {
+/** 진동. 조이패드가 이어져 있으면 패드를, 아니면 전화기를 떤다. 지원하지 않으면 아무 일도 없다. */
+function buzz(ms) {
+    try {
+        const pads = navigator.getGamepads ? [...navigator.getGamepads()].filter(p => p?.connected) : [];
+        if (pads.length > 0) {
+            const strong = Math.min(1, ms / 60);
+            for (const p of pads)
+                p?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms * 2, strongMagnitude: strong, weakMagnitude: strong })?.catch(() => undefined);
+        }
+        else {
+            navigator.vibrate?.(ms);
+        }
+    }
+    catch {
+        // not allowed here
+    }
+}
+//# sourceMappingURL=haptics.js.map
+  try { exports.buzz = buzz; } catch(e) {}
 };
 
 // --- audio/SoundManager.js ---
@@ -422,6 +518,7 @@ class CanvasDisplay {
     constructor(canvas) {
         this.width = 0;
         this.height = 0;
+        this.shaking = null;
         this.surface = canvas;
         this.ctx = canvas.getContext('2d');
         this.resize();
@@ -442,9 +539,225 @@ class CanvasDisplay {
         const rect = this.surface.getBoundingClientRect();
         return { x: clientX - rect.left, y: clientY - rect.top };
     }
+    // The finished canvas is moved by the compositor, so nothing is redrawn for it
+    shake(amp, ms, punch = 0) {
+        if (!this.surface.animate)
+            return;
+        const power = amp + punch * 300;
+        if (this.shaking?.animation.playState === 'running') {
+            if (this.shaking.power > power)
+                return;
+            this.shaking.animation.cancel();
+        }
+        const steps = Math.max(4, Math.round(ms / 28));
+        const frames = [];
+        for (let i = 0; i <= steps; i++) {
+            const left = 1 - i / steps;
+            const a = amp * left * left;
+            const x = (Math.random() * 2 - 1) * a;
+            const y = (Math.random() * 2 - 1) * a;
+            frames.push({ transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) scale(${(1 + punch * left ** 3).toFixed(4)})` });
+        }
+        this.shaking = { power, animation: this.surface.animate(frames, { duration: ms }) };
+    }
 }
 //# sourceMappingURL=Display.js.map
   try { exports.CanvasDisplay = CanvasDisplay; } catch(e) {}
+};
+
+// --- fx/Combo.js ---
+__modules['fx/Combo'] = function(exports) {
+/** 연속으로 맞힌 횟수. 소리와 글자에만 쓰고 점수에는 들어가지 않는다. */
+const COMBO_MS = 3000;
+class Combo {
+    constructor() {
+        this.count = 0;
+        this.until = 0;
+    }
+    /** 맞혔다. 지금까지 몇 번 이어졌는지 돌려준다. */
+    hit(now) {
+        this.count = now <= this.until ? this.count + 1 : 1;
+        this.until = now + COMBO_MS;
+        return this.count;
+    }
+    reset() { this.count = 0; this.until = 0; }
+}
+//# sourceMappingURL=Combo.js.map
+  try { exports.COMBO_MS = COMBO_MS; } catch(e) {}
+  try { exports.Combo = Combo; } catch(e) {}
+};
+
+// --- fx/Effects.js ---
+__modules['fx/Effects'] = function(exports) {
+// 연출의 상태: 날아가는 짝, 파편, 고리, 떠오르는 글자, 배너. 시간과 수만 다루고 그리기는 drawEffects.ts 가 한다.
+// 자리는 모두 칸 단위다(0,0 이 판의 왼쪽 위 모서리): 창의 크기가 바뀌어도 어긋나지 않는다.
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var FxClock = __require('fx/FxClock').FxClock;
+/** 짝이 움츠렸다가(READY) 누른 칸으로 날아가 부딪힐 때까지(ms). */
+const READY_MS = 90;
+const IMPACT_MS = 250;
+const RING_MS = 320;
+const FLOAT_MS = 950;
+const POP_MS = 260;
+const BANNER_MS = 1300;
+const SHAKE_CELL_MS = 260;
+const MAX_PARTICLES = 260;
+const SPARKS = ['#ffffff', '#ffe9a8', '#ffd76a', '#7fe7ff'];
+const CONFETTI = ['#ff5d73', '#ffd23c', '#4fc3ff', '#63c44a', '#a77af5', '#ffffff'];
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+/** 끝에서 살짝 넘쳤다 돌아온다. */
+const easeOutBack = (t) => 1 + 2.70158 * (t - 1) ** 3 + 1.70158 * (t - 1) ** 2;
+class Effects {
+    /** calm: 움직임을 줄여 달라고 한 사람. 파편과 멈춤을 빼고 알림만 남긴다. */
+    constructor(calm = () => false, random = Math.random) {
+        this.calm = calm;
+        this.random = random;
+        this.flight = null;
+        this.particles = [];
+        this.rings = [];
+        this.floats = [];
+        this.banner = null;
+        this.pops = new Map();
+        this.shakes = new Map();
+        this.onImpact = null;
+        this.clock = new FxClock();
+    }
+    now(real) { return this.clock.now(real); }
+    /** 짝이 (x, y) 로 날아간다. 부딪히면 onImpact. */
+    fly(real, x, y, tiles, onImpact) {
+        this.flight = { x, y, tiles, born: this.now(real) };
+        this.onImpact = onImpact;
+    }
+    /** 프레임마다 부른다. 끝난 것을 치우고, 아직 움직이는 것이 있으면 true. */
+    update(real) {
+        if (this.flight && this.now(real) - this.flight.born >= IMPACT_MS) {
+            const done = this.onImpact;
+            this.flight = null;
+            this.onImpact = null;
+            if (done)
+                done();
+        }
+        const now = this.now(real);
+        const alive = (e) => now - e.born < e.ms;
+        this.particles = this.particles.filter(alive);
+        this.rings = this.rings.filter(alive);
+        this.floats = this.floats.filter(alive);
+        if (this.banner && !alive(this.banner))
+            this.banner = null;
+        for (const [k, born] of this.pops)
+            if (now - born >= POP_MS)
+                this.pops.delete(k);
+        for (const [k, born] of this.shakes)
+            if (now - born >= SHAKE_CELL_MS)
+                this.shakes.delete(k);
+        return this.flight !== null || this.banner !== null
+            || this.particles.length + this.rings.length + this.floats.length + this.pops.size + this.shakes.size > 0;
+    }
+    /** 부딪힌 자리. power 1~3. */
+    impact(real, x, y, power) {
+        const born = this.now(real);
+        this.rings.push({ x: x + 0.5, y: y + 0.5, color: '#ffe9a8', size: 1 + 0.35 * power, born, ms: RING_MS });
+        if (this.calm())
+            return;
+        this.burst(born, x + 0.5, y + 0.5, 10 + 6 * power, SPARKS, 3 + power);
+        this.clock.stop(real, 22 + 16 * power);
+    }
+    text(real, x, y, text, color, size = 0.5, delay = 0) {
+        this.floats.push({ x: x + 0.5, y: y + 0.5, text, color, size, born: this.now(real) + delay, ms: FLOAT_MS });
+    }
+    announce(real, text, color) {
+        this.banner = { text, color, born: this.now(real), ms: BANNER_MS };
+    }
+    /** 타일이 뽁 하고 나타난다. */
+    popIn(real, cells, step = 18) {
+        if (this.calm())
+            return;
+        const now = this.now(real);
+        cells.forEach((c, i) => this.pops.set(`${c.x},${c.y}`, now + i * step));
+    }
+    /** 틀린 칸이 도리도리한다. */
+    refuse(real, x, y) { this.shakes.set(`${x},${y}`, this.now(real)); }
+    celebrate(real, count = 90) {
+        if (this.calm())
+            return;
+        const born = this.now(real);
+        for (let i = 0; i < count && this.particles.length < MAX_PARTICLES; i++) {
+            this.particles.push({
+                x: this.random() * BoardProfile.boardWidth, y: -0.5 - this.random() * 2,
+                vx: (this.random() - 0.5) * 2, vy: 1.5 + this.random() * 3, gravity: 2.5,
+                size: 0.1 + this.random() * 0.12, color: CONFETTI[i % CONFETTI.length],
+                shape: 1, spin: (this.random() - 0.5) * 12, born: born + this.random() * 500, ms: 2200,
+            });
+        }
+    }
+    sparkle(real, x, y, count = 14) {
+        if (!this.calm())
+            this.burst(this.now(real), x + 0.5, y + 0.5, count, ['#ffd23c', '#fff6c0', '#ff9ad5'], 3);
+    }
+    /** 그 칸의 타일을 그릴 크기(1 = 그대로). */
+    scaleAt(real, x, y) {
+        const born = this.pops.get(`${x},${y}`);
+        return born === undefined ? 1 : Math.max(0, easeOutBack(clamp01((this.now(real) - born) / POP_MS)));
+    }
+    /** 그 칸의 타일을 옆으로 옮길 거리(칸). */
+    shiftAt(real, x, y) {
+        const born = this.shakes.get(`${x},${y}`);
+        if (born === undefined)
+            return 0;
+        const t = clamp01((this.now(real) - born) / SHAKE_CELL_MS);
+        return Math.sin(t * Math.PI * 6) * 0.1 * (1 - t);
+    }
+    /** 판이 바뀌었다(새 게임, 불러오기). 남은 연출을 버린다. */
+    clear() {
+        this.flight = null;
+        this.onImpact = null;
+        this.banner = null;
+        this.particles = [];
+        this.rings = [];
+        this.floats = [];
+        this.pops.clear();
+        this.shakes.clear();
+    }
+    burst(born, x, y, count, colors, speed) {
+        for (let i = 0; i < count && this.particles.length < MAX_PARTICLES; i++) {
+            const angle = this.random() * Math.PI * 2;
+            const v = speed * (0.4 + this.random() * 0.9);
+            this.particles.push({
+                x, y, vx: Math.cos(angle) * v, vy: Math.sin(angle) * v - 1.5, gravity: 11,
+                size: 0.06 + this.random() * 0.09, color: colors[i % colors.length],
+                shape: (i % 3), spin: (this.random() - 0.5) * 14, born, ms: 380 + this.random() * 260,
+            });
+        }
+    }
+}
+/** 날아가는 짝의 지금 자리(칸 단위)와 크기. t 는 지난 시간(ms). */
+function flightPose(tile, to, t) {
+    const dx = to.x - tile.x;
+    const dy = to.y - tile.y;
+    if (t < READY_MS) {
+        // 예비 동작: 가는 쪽의 반대로 살짝 물러서며 커진다
+        const k = Math.sin((t / READY_MS) * Math.PI / 2);
+        const d = Math.hypot(dx, dy) || 1;
+        return { x: tile.x - (dx / d) * 0.16 * k, y: tile.y - (dy / d) * 0.16 * k, scale: 1 + 0.12 * k };
+    }
+    const k = clamp01((t - READY_MS) / (IMPACT_MS - READY_MS)) ** 2.4;
+    return { x: tile.x + dx * k, y: tile.y + dy * k, scale: 1.12 - 0.3 * k };
+}
+//# sourceMappingURL=Effects.js.map
+  try { exports.READY_MS = READY_MS; } catch(e) {}
+  try { exports.IMPACT_MS = IMPACT_MS; } catch(e) {}
+  try { exports.RING_MS = RING_MS; } catch(e) {}
+  try { exports.FLOAT_MS = FLOAT_MS; } catch(e) {}
+  try { exports.POP_MS = POP_MS; } catch(e) {}
+  try { exports.BANNER_MS = BANNER_MS; } catch(e) {}
+  try { exports.SHAKE_CELL_MS = SHAKE_CELL_MS; } catch(e) {}
+  try { exports.MAX_PARTICLES = MAX_PARTICLES; } catch(e) {}
+  try { exports.SPARKS = SPARKS; } catch(e) {}
+  try { exports.CONFETTI = CONFETTI; } catch(e) {}
+  try { exports.clamp01 = clamp01; } catch(e) {}
+  try { exports.easeOutBack = easeOutBack; } catch(e) {}
+  try { exports.Effects = Effects; } catch(e) {}
+  try { exports.flightPose = flightPose; } catch(e) {}
 };
 
 // --- game/BoardProfile.js ---
@@ -484,6 +797,36 @@ const PLAIN_TILES = [
   try { exports.ITEM_TILES = ITEM_TILES; } catch(e) {}
   try { exports.range = range; } catch(e) {}
   try { exports.PLAIN_TILES = PLAIN_TILES; } catch(e) {}
+};
+
+// --- fx/FxClock.js ---
+__modules['fx/FxClock'] = function(exports) {
+/** 연출의 시계. stop 하면 그동안 멈춰 있다: 부딪힌 순간의 짧은 멈춤이 타격감을 만든다(gostop 의 fxclock.ts). */
+class FxClock {
+    constructor() {
+        this.lag = 0; // how far this clock is behind real time
+        this.frozenUntil = 0; // real time
+        this.frozenAt = 0; // what the clock reads while frozen
+    }
+    now(real) {
+        return real < this.frozenUntil ? this.frozenAt : real - this.lag;
+    }
+    stop(real, ms) {
+        const at = this.now(real);
+        const end = real + ms;
+        if (real < this.frozenUntil) {
+            this.lag += Math.max(0, end - this.frozenUntil);
+            this.frozenUntil = Math.max(this.frozenUntil, end);
+        }
+        else {
+            this.frozenAt = at;
+            this.frozenUntil = end;
+            this.lag += ms;
+        }
+    }
+}
+//# sourceMappingURL=FxClock.js.map
+  try { exports.FxClock = FxClock; } catch(e) {}
 };
 
 // --- game/GameSession.js ---
@@ -1346,8 +1689,9 @@ class InputRouter {
         this.view = view;
         this.send = send;
         this.changed = changed;
-        /** 연출이나 불러오기 동안 게임에 보내지 않는다. 커서는 움직인다. */
-        this.blocked = false;
+        this._blocked = false;
+        /** 막혀 있는 동안 마지막으로 고른 칸. 풀리면 바로 이어서 한다. */
+        this.waiting = null;
         this.pressed = null;
         this.cursor = new Cursor();
     }
@@ -1355,23 +1699,43 @@ class InputRouter {
         for (const d of devices)
             d.bind(this);
     }
+    /** 연출이나 불러오기 동안 게임에 보내지 않는다. 커서는 움직이고, 고른 칸은 기억해 둔다. */
+    get blocked() { return this._blocked; }
+    set blocked(on) {
+        this._blocked = on;
+        const next = this.waiting;
+        this.waiting = null;
+        if (!on && next && this.view().state === GameStateType.PLAY)
+            this.send(next);
+    }
+    /** 지금 누르고 있는 칸이나 단추의 자리. */
+    get pressedRect() {
+        if (!this.pressed)
+            return null;
+        const view = this.view();
+        const { startX, startY, blockSize: bs } = view.layout;
+        const cell = view.state === GameStateType.PLAY ? cellAt(view.layout, this.pressed) : null;
+        if (cell)
+            return { x: startX + cell.x * bs, y: startY + cell.y * bs, w: bs, h: bs };
+        return view.buttons.find(b => contains(b, this.pressed)) ?? null;
+    }
     /** 커서 테두리를 그릴 자리. 보이지 않을 때는 null. */
     get cursorRect() { return this.cursor.rect(this.view()); }
     emit(c) {
         switch (c.t) {
             case 'down':
                 this.pressed = { x: c.x, y: c.y };
-                if (this.cursor.visible) {
-                    this.cursor.visible = false;
-                    this.changed();
-                }
+                this.cursor.visible = false;
+                this.changed();
                 break;
             case 'cancel':
                 this.pressed = null;
+                this.changed();
                 break;
             case 'up': {
                 const from = this.pressed;
                 this.pressed = null;
+                this.changed();
                 if (!from)
                     return;
                 const view = this.view();
@@ -1384,7 +1748,7 @@ class InputRouter {
                 if (this.cursor.visible)
                     this.cursor.move(this.view(), c.dx, c.dy);
                 this.cursor.visible = true;
-                this.changed();
+                this.send({ type: 'CURSOR_MOVED' });
                 break;
             case 'press':
                 this.press();
@@ -1410,8 +1774,10 @@ class InputRouter {
         }
     }
     act(c) {
-        if (!this.blocked)
+        if (!this._blocked)
             this.send(c);
+        else if (c.type === 'REMOVE')
+            this.waiting = c;
     }
     press() {
         const view = this.view();
@@ -2300,6 +2666,7 @@ AssetGenerator.BUTTON_FILE_MAP = {
 __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var drawEffects = __require('fx/drawEffects').drawEffects;
 var computeLayout = __require('ui/Layout').computeLayout;
 class Renderer {
     constructor(display, assets) {
@@ -2340,8 +2707,14 @@ class Renderer {
                 this.drawGameoverScreen(renderState);
                 break;
         }
+        if (renderState.pressed) {
+            const { x, y, w, h } = renderState.pressed;
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+            ctx.fillRect(x, y, w, h);
+        }
         if (renderState.cursor)
             this.drawCursor(renderState.cursor);
+        drawEffects(ctx, renderState.fx, this.layout, this.assets, renderState.now);
         if (renderState.notice)
             this.drawNotice(renderState.notice);
     }
@@ -2364,7 +2737,9 @@ class Renderer {
                 if (board[i] && board[i][j] !== 0) {
                     const x = startX + j * bs;
                     const y = startY + i * bs;
-                    ctx.drawImage(this.assets.getBlockImage(board[i][j]), x, y, bs, bs);
+                    const s = bs * renderState.fx.scaleAt(renderState.now, j, i);
+                    const shift = bs * renderState.fx.shiftAt(renderState.now, j, i);
+                    ctx.drawImage(this.assets.getBlockImage(board[i][j]), x + shift + (bs - s) / 2, y + (bs - s) / 2, s, s);
                 }
             }
         }
@@ -2512,174 +2887,11 @@ class Renderer {
         ctx.textBaseline = 'top';
         ctx.fillText(`HIGH: ${String(renderState.highScore).padStart(8, '0')}`, startX, infoY + bs + 5);
     }
-    drawMatchAnimation(rs) {
-        const anim = rs.matchAnimation;
-        if (!anim)
-            return;
-        const ctx = this.ctx;
-        const bs = this.layout.blockSize;
-        const { startX, startY } = this.layout;
-        const { clickX, clickY, matchedBlocks, progress } = anim;
-        const cx = startX + clickX * bs + bs / 2;
-        const cy = startY + clickY * bs + bs / 2;
-        // Phase 1 (0.0 - 0.4): Path appears
-        if (progress <= 0.4) {
-            const phase1 = progress / 0.4; // 0 to 1
-            // Pulsing circle at click position
-            ctx.save();
-            const pulseRadius = bs * 0.3 + Math.sin(phase1 * Math.PI * 4) * bs * 0.1;
-            ctx.shadowBlur = 15;
-            ctx.shadowColor = '#00FFFF';
-            ctx.strokeStyle = '#FFFFFF';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(cx, cy, pulseRadius, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = 'transparent';
-            ctx.restore();
-            // Animated lines from click to each matched block
-            for (const block of matchedBlocks) {
-                const bx = startX + block.x * bs + bs / 2;
-                const by = startY + block.y * bs + bs / 2;
-                const dx = bx - cx;
-                const dy = by - cy;
-                const endLineX = cx + dx * phase1;
-                const endLineY = cy + dy * phase1;
-                ctx.save();
-                ctx.shadowBlur = 10;
-                ctx.shadowColor = '#00FFFF';
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 4;
-                ctx.beginPath();
-                ctx.moveTo(cx, cy);
-                ctx.lineTo(endLineX, endLineY);
-                ctx.stroke();
-                // Endpoint circles at connection points
-                ctx.fillStyle = '#00FFFF';
-                ctx.beginPath();
-                ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.beginPath();
-                ctx.arc(endLineX, endLineY, 5, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.shadowBlur = 0;
-                ctx.shadowColor = 'transparent';
-                ctx.restore();
-            }
-        }
-        // Phase 2 (0.4 - 0.7): Blocks highlight
-        if (progress > 0.4 && progress <= 0.7) {
-            const phase2 = (progress - 0.4) / 0.3; // 0 to 1
-            // Fully drawn lines
-            for (const block of matchedBlocks) {
-                const bx = startX + block.x * bs + bs / 2;
-                const by = startY + block.y * bs + bs / 2;
-                ctx.save();
-                ctx.shadowBlur = 10;
-                ctx.shadowColor = '#00FFFF';
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 4;
-                ctx.beginPath();
-                ctx.moveTo(cx, cy);
-                ctx.lineTo(bx, by);
-                ctx.stroke();
-                // Endpoint circles
-                ctx.fillStyle = '#00FFFF';
-                ctx.beginPath();
-                ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.beginPath();
-                ctx.arc(bx, by, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.shadowBlur = 0;
-                ctx.shadowColor = 'transparent';
-                ctx.restore();
-            }
-            // Pulsing highlight on matched blocks
-            const pulseAlpha = 0.4 + Math.sin(phase2 * Math.PI * 3) * 0.3;
-            for (const block of matchedBlocks) {
-                const bx = startX + block.x * bs;
-                const by = startY + block.y * bs;
-                ctx.save();
-                ctx.strokeStyle = `rgba(255, 255, 255, ${pulseAlpha})`;
-                ctx.lineWidth = 3;
-                ctx.strokeRect(bx + 2, by + 2, bs - 4, bs - 4);
-                // Flash effect
-                ctx.fillStyle = `rgba(255, 255, 255, ${pulseAlpha * 0.3})`;
-                ctx.fillRect(bx, by, bs, bs);
-                ctx.restore();
-            }
-            // Click circle still visible
-            ctx.save();
-            ctx.shadowBlur = 15;
-            ctx.shadowColor = '#00FFFF';
-            ctx.strokeStyle = '#FFFFFF';
-            ctx.lineWidth = 3;
-            ctx.beginPath();
-            ctx.arc(cx, cy, bs * 0.3, 0, Math.PI * 2);
-            ctx.stroke();
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = 'transparent';
-            ctx.restore();
-        }
-        // Phase 3 (0.7 - 1.0): Blocks fade and shrink
-        if (progress > 0.7) {
-            const phase3 = (progress - 0.7) / 0.3; // 0 to 1
-            // Fading lines
-            const lineAlpha = 1.0 - phase3;
-            for (const block of matchedBlocks) {
-                const bx = startX + block.x * bs + bs / 2;
-                const by = startY + block.y * bs + bs / 2;
-                ctx.save();
-                ctx.globalAlpha = lineAlpha;
-                ctx.shadowBlur = 10 * lineAlpha;
-                ctx.shadowColor = '#00FFFF';
-                ctx.strokeStyle = '#FFFFFF';
-                ctx.lineWidth = 4;
-                ctx.beginPath();
-                ctx.moveTo(cx, cy);
-                ctx.lineTo(bx, by);
-                ctx.stroke();
-                // Fading endpoint circles
-                ctx.fillStyle = '#00FFFF';
-                ctx.beginPath();
-                ctx.arc(cx, cy, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.beginPath();
-                ctx.arc(bx, by, 6, 0, Math.PI * 2);
-                ctx.fill();
-                ctx.shadowBlur = 0;
-                ctx.shadowColor = 'transparent';
-                ctx.restore();
-            }
-            // Shrinking and fading blocks
-            const scale = 1.0 - phase3;
-            const alpha = 1.0 - phase3;
-            for (const block of matchedBlocks) {
-                const bx = startX + block.x * bs;
-                const by = startY + block.y * bs;
-                const centerX = bx + bs / 2;
-                const centerY = by + bs / 2;
-                ctx.save();
-                ctx.globalAlpha = alpha;
-                ctx.translate(centerX, centerY);
-                ctx.scale(scale, scale);
-                ctx.translate(-centerX, -centerY);
-                ctx.drawImage(this.assets.getBlockImage(block.type), bx, by, bs, bs);
-                ctx.restore();
-            }
-        }
-    }
     drawPlayScreen(rs) {
         this.drawBoard(rs);
         this.drawTimerBar(rs);
         this.drawScore(rs);
         this.drawStageAndButtons(rs);
-        // Match animation overlay
-        if (rs.matchAnimation) {
-            this.drawMatchAnimation(rs);
-        }
     }
     drawIdleScreen(rs) {
         this.drawBoard(rs);
@@ -2813,6 +3025,117 @@ class Renderer {
 }
 //# sourceMappingURL=Renderer.js.map
   try { exports.Renderer = Renderer; } catch(e) {}
+};
+
+// --- fx/drawEffects.js ---
+__modules['fx/drawEffects'] = function(exports) {
+var easeOutBack = __require('fx/Effects').easeOutBack;
+var flightPose = __require('fx/Effects').flightPose;
+const TAU = Math.PI * 2;
+function drawEffects(ctx, fx, l, assets, real) {
+    const now = fx.now(real);
+    const bs = l.blockSize;
+    const px = (x) => l.startX + x * bs;
+    const py = (y) => l.startY + y * bs;
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    const f = fx.flight;
+    if (f) {
+        const t = now - f.born;
+        const cx = px(f.x + 0.5);
+        const cy = py(f.y + 0.5);
+        ctx.lineCap = 'round';
+        for (const tile of f.tiles) {
+            const p = flightPose(tile, f, t);
+            const x = px(p.x + 0.5);
+            const y = py(p.y + 0.5);
+            // A wide faint stroke under a thin bright one: a glow without shadowBlur, which is slow on phones
+            for (const [w, c] of [[0.22, 'rgba(0, 255, 255, 0.3)'], [0.07, '#ffffff']]) {
+                ctx.strokeStyle = c;
+                ctx.lineWidth = bs * w;
+                ctx.beginPath();
+                ctx.moveTo(x, y);
+                ctx.lineTo(cx, cy);
+                ctx.stroke();
+            }
+        }
+        for (const tile of f.tiles) {
+            const p = flightPose(tile, f, t);
+            const s = bs * p.scale;
+            ctx.drawImage(assets.getBlockImage(tile.type), px(p.x + 0.5) - s / 2, py(p.y + 0.5) - s / 2, s, s);
+        }
+    }
+    for (const r of fx.rings) {
+        const t = Math.max(0, (now - r.born) / r.ms);
+        const k = 1 - (1 - t) ** 3;
+        ctx.globalAlpha = 1 - t;
+        ctx.strokeStyle = r.color;
+        ctx.lineWidth = Math.max(1, bs * 0.16 * (1 - t));
+        ctx.beginPath();
+        ctx.arc(px(r.x), py(r.y), bs * (0.25 + r.size * 0.75 * k), 0, TAU);
+        ctx.stroke();
+    }
+    for (const p of fx.particles) {
+        const s = (now - p.born) / 1000;
+        if (s < 0)
+            continue;
+        const size = p.size * bs;
+        ctx.globalAlpha = Math.min(1, (1 - (now - p.born) / p.ms) * 2);
+        ctx.fillStyle = p.color;
+        ctx.save();
+        ctx.translate(px(p.x + p.vx * s), py(p.y + p.vy * s + p.gravity * s * s / 2));
+        ctx.rotate(p.spin * s);
+        if (p.shape === 0) {
+            ctx.beginPath();
+            ctx.arc(0, 0, size * 0.6, 0, TAU);
+            ctx.fill();
+        }
+        else if (p.shape === 1) {
+            ctx.fillRect(-size / 2, -size / 2, size, size * 1.4);
+        }
+        else {
+            ctx.rotate(Math.PI / 4);
+            ctx.fillRect(-size / 2, -size / 2, size, size);
+        }
+        ctx.restore();
+    }
+    for (const t of fx.floats) {
+        const k = (now - t.born) / t.ms;
+        if (k < 0)
+            continue;
+        const size = bs * t.size * (k < 0.15 ? easeOutBack(k / 0.15) : 1);
+        ctx.globalAlpha = Math.min(1, (1 - k) * 2.5);
+        outlined(ctx, t.text, px(t.x), py(t.y) - bs * 0.9 * (1 - (1 - k) ** 2), size, t.color, l);
+    }
+    if (fx.banner) {
+        const b = fx.banner;
+        const k = (now - b.born) / b.ms;
+        // 도장처럼 크게 떨어져 자리 잡고, 머물다 사라진다
+        const scale = k < 0.14 ? 2 - easeOutBack(k / 0.14) : 1;
+        ctx.globalAlpha = Math.min(1, k / 0.06, (1 - k) * 4);
+        outlined(ctx, b.text, l.width / 2, py(5), bs * 1.05 * Math.max(0.2, scale), b.color, l);
+    }
+    ctx.restore();
+}
+/** 어두운 테두리를 두른 글자. 화면 밖으로 나가지 않게 한다. */
+function outlined(ctx, text, x, y, size, color, l) {
+    if (size < 1)
+        return;
+    ctx.font = `900 ${size}px sans-serif`;
+    const half = ctx.measureText(text).width / 2 + size * 0.15;
+    const cx = half * 2 >= l.width ? l.width / 2 : Math.max(half, Math.min(l.width - half, x));
+    ctx.strokeStyle = '#1a1a2e';
+    ctx.lineWidth = size * 0.22;
+    ctx.strokeText(text, cx, y);
+    ctx.fillStyle = color;
+    ctx.fillText(text, cx, y);
+}
+//# sourceMappingURL=drawEffects.js.map
+  try { exports.TAU = TAU; } catch(e) {}
+  try { exports.drawEffects = drawEffects; } catch(e) {}
+  try { exports.outlined = outlined; } catch(e) {}
 };
 
 __require('main');

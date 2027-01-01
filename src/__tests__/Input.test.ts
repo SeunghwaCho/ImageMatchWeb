@@ -52,7 +52,7 @@ describe('InputRouter', () => {
   beforeEach(() => {
     state = GameStateType.PLAY;
     sent = [];
-    router = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout, true) }), c => sent.push(c));
+    router = new InputRouter(() => ({ state, layout, buttons: buttonsFor(state, layout, true) }), c => { if (c.type !== 'CURSOR_MOVED') sent.push(c); });
   });
   const tap = (x: number, y: number, dx = 0): void => {
     router.emit({ t: 'down', x, y });
@@ -89,6 +89,27 @@ describe('InputRouter', () => {
     router.blocked = true;
     tap(x, y);
     expect(sent).toEqual([]);
+  });
+
+  test('연출 중에 고른 칸은 끝나자마자 한 번 이어진다. 마지막 것만 남는다', () => {
+    const at = (x: number, y: number): [number, number] =>
+      [layout.startX + layout.blockSize * (x + 0.5), layout.startY + layout.blockSize * (y + 0.5)];
+    router.blocked = true;
+    tap(...at(1, 1)); tap(...at(2, 3));
+    router.blocked = false;
+    expect(sent).toEqual([{ type: 'REMOVE', x: 2, y: 3 }]);
+    router.blocked = true;
+    tap(...at(1, 1));
+    state = GameStateType.END;
+    router.blocked = false;
+    expect(sent).toHaveLength(1);
+  });
+
+  test('누르고 있는 칸을 알려 준다', () => {
+    router.emit({ t: 'down', x: layout.startX + 1, y: layout.startY + 1 });
+    expect(router.pressedRect).toMatchObject({ x: layout.startX, y: layout.startY, w: layout.blockSize });
+    router.emit({ t: 'cancel' });
+    expect(router.pressedRect).toBeNull();
   });
 
   const move = (dx: number, dy: number, n = 1): void => { for (let i = 0; i < n; i++) router.emit({ t: 'move', dx, dy }); };

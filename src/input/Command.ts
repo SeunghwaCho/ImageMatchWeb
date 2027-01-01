@@ -26,4 +26,4 @@ export interface Device {
 }
 
 /** 입력이 앱에 시키는 일. */
-export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'; text: string };
+export type AppCommand = GameAction | { type: 'MUTE_TOGGLE' } | { type: 'NOTICE'; text: string } | { type: 'CURSOR_MOVED' };

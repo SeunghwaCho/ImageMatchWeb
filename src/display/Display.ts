@@ -10,6 +10,8 @@ export interface Display {
   resize(): void;
   /** 창의 한 점 → 이 디스플레이의 점. */
   toLocal(clientX: number, clientY: number): { x: number; y: number };
+  /** 화면 전체가 amp(px)만큼 흔들리고 punch(0.02 = 2%)만큼 튀었다 돌아온다. 더 센 것이 진행 중이면 그것을 둔다. */
+  shake(amp: number, ms: number, punch?: number): void;
 }
 
 /** 창을 가득 채운 캔버스. */
@@ -18,6 +20,7 @@ export class CanvasDisplay implements Display {
   readonly surface: HTMLCanvasElement;
   width = 0;
   height = 0;
+  private shaking: { power: number; animation: Animation } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.surface = canvas;
@@ -41,5 +44,25 @@ export class CanvasDisplay implements Display {
   toLocal(clientX: number, clientY: number): { x: number; y: number } {
     const rect = this.surface.getBoundingClientRect();
     return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  // The finished canvas is moved by the compositor, so nothing is redrawn for it
+  shake(amp: number, ms: number, punch = 0): void {
+    if (!this.surface.animate) return;
+    const power = amp + punch * 300;
+    if (this.shaking?.animation.playState === 'running') {
+      if (this.shaking.power > power) return;
+      this.shaking.animation.cancel();
+    }
+    const steps = Math.max(4, Math.round(ms / 28));
+    const frames: Keyframe[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const left = 1 - i / steps;
+      const a = amp * left * left;
+      const x = (Math.random() * 2 - 1) * a;
+      const y = (Math.random() * 2 - 1) * a;
+      frames.push({ transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) scale(${(1 + punch * left ** 3).toFixed(4)})` });
+    }
+    this.shaking = { power, animation: this.surface.animate(frames, { duration: ms }) };
   }
 }
