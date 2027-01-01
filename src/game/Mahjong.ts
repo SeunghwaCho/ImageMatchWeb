@@ -21,13 +21,14 @@ export class Mahjong implements PlayStateCallback {
     gameInfo?: GameInfo,
     width: number = BoardProfile.boardWidth,
     height: number = BoardProfile.boardHeight,
-    blockKind: number = BoardProfile.blockKind
+    blockKind: number = BoardProfile.blockKind,
+    random: () => number = Math.random
   ) {
     this.gameInfo = gameInfo ?? new GameInfo();
     this.boardWidth = width;
     this.boardHeight = height;
     this.blockKind = blockKind;
-    this.board = new Board(width, height, blockKind);
+    this.board = new Board(width, height, blockKind, random);
     this.board.setPlayState(this);
     this.setState(GameStateType.IDLE);
   }

@@ -32,7 +32,7 @@ export class Board implements IBoard {
   private blockKind: number;
   private readonly EMPTY = 0;
 
-  constructor(w: number, h: number, blockKind: number) {
+  constructor(w: number, h: number, blockKind: number, private random: () => number = Math.random) {
     this.width = w;
     this.height = h;
     this.blockKind = blockKind;
@@ -59,7 +59,7 @@ export class Board implements IBoard {
     this.imageList = Array.from({ length: totalImages }, (_, i) => i);
 
     for (let i = 1; i <= this.blockKind; i++) {
-      const next = Math.floor(Math.random() * this.blockKind) + 1;
+      const next = Math.floor(this.random() * this.blockKind) + 1;
       if (i === next || next > this.blockKind) continue;
       const tmp = this.imageList[i];
       this.imageList[i] = this.imageList[next];
@@ -81,7 +81,7 @@ export class Board implements IBoard {
     this.hintBlocks = [];
 
     const blockStart = 1;
-    let blockTypeRange = Math.floor(Math.random() * 15) + 8 + stage;
+    let blockTypeRange = Math.floor(this.random() * 15) + 8 + stage;
     if (blockTypeRange > this.blockKind) blockTypeRange = this.blockKind;
 
     let loopCount = 1000;
@@ -118,7 +118,7 @@ export class Board implements IBoard {
   }
 
   private insertBlockRange(blockStart: number, blockTypeRange: number): boolean {
-    let blockType = (Math.floor(Math.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
+    let blockType = (Math.floor(this.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
     if (blockType === this.EMPTY) blockType = this.EMPTY + 1;
     return this.insertBlockType(blockType);
   }
@@ -130,13 +130,13 @@ export class Board implements IBoard {
 
     while (loopCount < MAX_LOOPCOUNT) {
       do {
-        oneX = Math.floor(Math.random() * (this.width - 3));
-        oneY = Math.floor(Math.random() * (this.height - 3));
+        oneX = Math.floor(this.random() * (this.width - 3));
+        oneY = Math.floor(this.random() * (this.height - 3));
       } while (this.board[oneY][oneX] !== this.EMPTY);
 
       do {
-        twoX = Math.floor(Math.random() * (this.width - oneX)) + oneX;
-        twoY = Math.floor(Math.random() * (this.height - oneY)) + oneY;
+        twoX = Math.floor(this.random() * (this.width - oneX)) + oneX;
+        twoY = Math.floor(this.random() * (this.height - oneY)) + oneY;
       } while (this.board[twoY][twoX] !== this.EMPTY);
 
       if (!this.isClosedBlock(oneX, oneY, twoX, twoY)) break;

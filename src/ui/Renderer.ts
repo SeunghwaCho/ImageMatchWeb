@@ -1,5 +1,7 @@
 import { AssetGenerator } from './AssetGenerator';
 import { BoardProfile } from '../game/BoardProfile';
+import { Display } from '../display/Display';
+import { Button, Layout, computeLayout } from './Layout';
 
 export interface MatchAnimationData {
   clickX: number;
@@ -19,52 +21,36 @@ export interface RenderState {
   time: number;
   maxTime: number;
   hintCount: number;
-  hintBlock: { x: number; y: number } | null;
   hintBlocks: { x: number; y: number; type: number }[];
-  lastRemovedBlocks: { x: number; y: number }[];
-  animationProgress: number;
   matchAnimation: MatchAnimationData | null;
   muted: boolean;
+  buttons: Button[];
 }
 
 export class Renderer {
-  private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private assets: AssetGenerator;
-  private width: number = 0;
-  private height: number = 0;
+  private layout: Layout;
 
-  constructor(canvas: HTMLCanvasElement, assets?: AssetGenerator) {
-    this.canvas = canvas;
-    this.ctx = canvas.getContext('2d')!;
+  constructor(display: Display, assets?: AssetGenerator) {
+    this.ctx = display.ctx;
     this.assets = assets ?? new AssetGenerator(50);
-    this.resize();
+    this.layout = computeLayout(display.width, display.height);
+    this.assets.updateSize(this.layout.blockSize);
   }
 
   setAssets(assets: AssetGenerator): void {
     this.assets = assets;
-    this.assets.updateSize(BoardProfile.blockSize);
+    this.assets.updateSize(this.layout.blockSize);
   }
 
-  resize(): void {
-    const dpr = window.devicePixelRatio || 1;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-
-    this.canvas.style.width = w + 'px';
-    this.canvas.style.height = h + 'px';
-    this.canvas.width = w * dpr;
-    this.canvas.height = h * dpr;
-    this.ctx.scale(dpr, dpr);
-    this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'high';
-
-    this.width = w;
-    this.height = h;
-
-    BoardProfile.setScreenSize(w, h);
-    this.assets.updateSize(BoardProfile.blockSize);
+  setLayout(layout: Layout): void {
+    this.layout = layout;
+    this.assets.updateSize(layout.blockSize);
   }
+
+  private get width(): number { return this.layout.width; }
+  private get height(): number { return this.layout.height; }
 
   render(renderState: RenderState): void {
     const ctx = this.ctx;
@@ -89,16 +75,13 @@ export class Renderer {
       case 5: // GAMEOVER
         this.drawGameoverScreen(renderState);
         break;
-      default: // NONE or CONFIG
-        this.drawMenuScreen(renderState);
-        break;
     }
   }
 
   private drawBoard(renderState: RenderState): void {
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { startX, startY } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { startX, startY } = this.layout;
     const { board, boardWidth, boardHeight } = renderState;
 
     // Draw empty grid background
@@ -182,8 +165,8 @@ export class Renderer {
 
   private drawTimerBar(renderState: RenderState): void {
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { startX, startY, endX } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { startX, startY, endX } = this.layout;
     const barY = startY - bs;
     const barW = endX - startX;
     const barH = bs - 10;
@@ -242,8 +225,8 @@ export class Renderer {
 
   private drawScore(renderState: RenderState): void {
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { endX } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { endX } = this.layout;
     const numH = Math.floor(bs * 0.4);
 
     // Score at top right (above timer bar)
@@ -260,8 +243,8 @@ export class Renderer {
 
   private drawStageAndButtons(renderState: RenderState): void {
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { startX, endX, endY } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { startX, endX, endY } = this.layout;
     const infoY = endY + Math.floor(bs * 0.2);
     const numH = Math.floor(bs * 0.5);
 
@@ -276,33 +259,20 @@ export class Renderer {
       infoY
     );
 
-    // Pause button
-    const pauseBtn = this.assets.getButtonImage('pause');
-    if (pauseBtn) {
-      ctx.drawImage(pauseBtn, endX - bs, infoY, bs, bs);
+    for (const b of renderState.buttons) {
+      if (b.id === 'mute') {
+        this.drawMuteIcon(b.x, b.y, b.w, renderState.muted);
+        continue;
+      }
+      this.drawButton(b);
+      if (b.id === 'hint') {
+        ctx.fillStyle = '#FFF';
+        ctx.font = `bold ${Math.floor(bs * 0.4)}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(String(renderState.hintCount), b.x + bs + bs * 0.4, b.y + bs / 2);
+      }
     }
-
-    // Hint button + count
-    const hintBtn = this.assets.getButtonImage('hint');
-    if (hintBtn) {
-      const hintX = endX - bs * 3;
-      ctx.drawImage(hintBtn, hintX, infoY, bs, bs);
-      ctx.fillStyle = '#FFF';
-      ctx.font = `bold ${Math.floor(bs * 0.4)}px monospace`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(
-        String(renderState.hintCount),
-        hintX + bs + bs * 0.4,
-        infoY + bs / 2
-      );
-    }
-
-    // Mute button (left of hint)
-    const muteX = endX - bs * 5;
-    const muteSize = bs * 0.7;
-    const muteY = infoY + (bs - muteSize) / 2;
-    this.drawMuteIcon(muteX, muteY, muteSize, renderState.muted);
 
     // High score at bottom
     ctx.fillStyle = '#888';
@@ -321,8 +291,8 @@ export class Renderer {
     if (!anim) return;
 
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { startX, startY } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { startX, startY } = this.layout;
     const { clickX, clickY, matchedBlocks, progress } = anim;
 
     const cx = startX + clickX * bs + bs / 2;
@@ -517,8 +487,8 @@ export class Renderer {
     this.drawOverlay();
 
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
 
     // Stage display
     ctx.fillStyle = '#FFD700';
@@ -531,19 +501,15 @@ export class Renderer {
       buttonY + bs
     );
 
-    // Start button
-    const startBtn = this.assets.getButtonImage('start');
-    if (startBtn) {
-      ctx.drawImage(startBtn, buttonX, buttonY + bs * 2, buttonW, buttonH);
-    }
+    rs.buttons.forEach(b => this.drawButton(b));
   }
 
   private drawPauseScreen(rs: RenderState): void {
     this.drawOverlay();
 
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
 
     // Title
     ctx.fillStyle = '#FFF';
@@ -552,24 +518,14 @@ export class Renderer {
     ctx.textBaseline = 'middle';
     ctx.fillText('PAUSED', this.width / 2, buttonY);
 
-    // Resume button
-    const resumeBtn = this.assets.getButtonImage('resume');
-    if (resumeBtn) {
-      ctx.drawImage(resumeBtn, buttonX, buttonY + bs, buttonW, buttonH);
-    }
-
-    // New Game button
-    const newGameBtn = this.assets.getButtonImage('newgame');
-    if (newGameBtn) {
-      ctx.drawImage(newGameBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-    }
+    rs.buttons.forEach(b => this.drawButton(b));
 
     // Version
     ctx.fillStyle = '#666';
     ctx.font = `${Math.floor(bs * 0.3)}px monospace`;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'bottom';
-    ctx.fillText(`v${BoardProfile.versionName}`, BoardProfile.endX, BoardProfile.endY + bs);
+    ctx.fillText(`v${BoardProfile.versionName}`, this.layout.endX, this.layout.endY + bs);
   }
 
   private drawEndScreen(rs: RenderState): void {
@@ -577,8 +533,8 @@ export class Renderer {
     this.drawOverlay();
 
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
 
     // Win text
     ctx.fillStyle = '#FFD700';
@@ -596,19 +552,15 @@ export class Renderer {
       buttonY + bs * 4
     );
 
-    // Continue button (click anywhere)
-    const winBtn = this.assets.getButtonImage('win');
-    if (winBtn) {
-      ctx.drawImage(winBtn, buttonX, buttonY + bs * 5, buttonW, buttonH);
-    }
+    rs.buttons.forEach(b => this.drawButton(b));
   }
 
   private drawGameoverScreen(rs: RenderState): void {
     this.drawOverlay();
 
     const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+    const bs = this.layout.blockSize;
+    const { buttonX, buttonY, buttonW, buttonH } = this.layout;
 
     // Game Over
     const goBtn = this.assets.getButtonImage('gameover');
@@ -627,48 +579,12 @@ export class Renderer {
       buttonY + bs * 2.5
     );
 
-    // Try Again button
-    const tryBtn = this.assets.getButtonImage('tryagain');
-    if (tryBtn) {
-      ctx.drawImage(tryBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-    }
-
-    // New Game button
-    const newBtn = this.assets.getButtonImage('newgame');
-    if (newBtn) {
-      ctx.drawImage(newBtn, buttonX, buttonY + bs * 6, buttonW, buttonH);
-    }
+    rs.buttons.forEach(b => this.drawButton(b));
   }
 
-  private drawMenuScreen(rs: RenderState): void {
-    const ctx = this.ctx;
-    const bs = BoardProfile.blockSize;
-    const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-
-    // Title
-    ctx.fillStyle = '#FFD700';
-    ctx.font = `bold ${bs * 1.2}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Image Match', this.width / 2, bs * 2);
-
-    // Challenge button
-    const challengeBtn = this.assets.getButtonImage('challenge');
-    if (challengeBtn) {
-      ctx.drawImage(challengeBtn, buttonX, buttonY + bs, buttonW, buttonH);
-    }
-
-    // New Game button
-    const newBtn = this.assets.getButtonImage('newgame');
-    if (newBtn) {
-      ctx.drawImage(newBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-    }
-
-    // Resume button
-    const resumeBtn = this.assets.getButtonImage('resume');
-    if (resumeBtn) {
-      ctx.drawImage(resumeBtn, buttonX, buttonY + bs * 7, buttonW, buttonH);
-    }
+  private drawButton(b: Button): void {
+    const img = this.assets.getButtonImage(b.id);
+    if (img) this.ctx.drawImage(img, b.x, b.y, b.w, b.h);
   }
 
   private drawMuteIcon(x: number, y: number, size: number, muted: boolean): void {
@@ -694,15 +610,4 @@ export class Renderer {
     this.ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
     this.ctx.fillRect(0, 0, this.width, this.height);
   }
-
-  private adjustBrightness(hex: string, amount: number): string {
-    const num = parseInt(hex.replace('#', ''), 16);
-    const r = Math.min(255, Math.max(0, (num >> 16) + amount));
-    const g = Math.min(255, Math.max(0, ((num >> 8) & 0x00FF) + amount));
-    const b = Math.min(255, Math.max(0, (num & 0x0000FF) + amount));
-    return `#${(r << 16 | g << 8 | b).toString(16).padStart(6, '0')}`;
-  }
-
-  getWidth(): number { return this.width; }
-  getHeight(): number { return this.height; }
 }

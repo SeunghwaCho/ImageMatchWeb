@@ -5,26 +5,17 @@ const path = require('path');
 
 const distDir = path.join(__dirname, 'dist');
 
-// Topological order of modules
-const modules = [
-  'game/Block.js',
-  'game/GameState.js',
-  'game/BoardProfile.js',
-  'game/GameInfo.js',
-  'game/Board.js',
-  'game/Mahjong.js',
-  'game/index.js',
-  'storage/GameStorage.js',
-  'storage/SaveKeeper.js',
-  'storage/index.js',
-  'ui/AssetGenerator.js',
-  'ui/Renderer.js',
-  'ui/InputHandler.js',
-  'ui/index.js',
-  'audio/SoundManager.js',
-  'App.js',
-  'main.js',
-];
+// Every module reachable from main, found by following the imports.
+// The order does not matter: __require runs a module the first time it is needed.
+const modules = [];
+(function visit(mod) {
+  if (modules.includes(mod)) return;
+  modules.push(mod);
+  const code = fs.readFileSync(path.join(distDir, mod), 'utf-8');
+  for (const [, from] of code.matchAll(/^(?:import|export)\s[^;]*?from\s*['"]([^'"]+)['"]/gm)) {
+    visit(resolveModule(mod, from) + '.js');
+  }
+})('main.js');
 
 let bundle = '(function() {\n"use strict";\n\n';
 
@@ -34,11 +25,6 @@ bundle += 'function __require(name) {\n  if (__exports[name]) return __exports[n
 
 for (const mod of modules) {
   const filePath = path.join(distDir, mod);
-  if (!fs.existsSync(filePath)) {
-    console.error(`Missing: ${filePath}`);
-    continue;
-  }
-
   let code = fs.readFileSync(filePath, 'utf-8');
 
   // Remove import statements and rewrite to __require

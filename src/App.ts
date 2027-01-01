@@ -1,284 +1,163 @@
-import { Mahjong } from './game/Mahjong';
-import { GameInfo } from './game/GameInfo';
-import { GameStateType } from './game/GameState';
+// 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
+import { MatchAnimation } from './app/MatchAnimation';
+import { SecondTimer } from './app/SecondTimer';
+import { SoundManager } from './audio/SoundManager';
+import { CanvasDisplay, Display } from './display/Display';
 import { BoardProfile } from './game/BoardProfile';
-import { Renderer, RenderState, MatchAnimationData } from './ui/Renderer';
-import { AssetGenerator } from './ui/AssetGenerator';
-import { InputHandler, GameCommand } from './ui/InputHandler';
+import { GameEvent, GameSession } from './game/GameSession';
+import { GameStateType } from './game/GameState';
+import { AppCommand } from './input/Command';
+import { InputRouter, InputView } from './input/InputRouter';
+import { PointerDevice } from './input/devices/pointer';
 import { GameStorage } from './storage/GameStorage';
 import { SaveKeeper } from './storage/SaveKeeper';
-import { SoundManager } from './audio/SoundManager';
+import { AssetGenerator } from './ui/AssetGenerator';
+import { Layout, buttonsFor, computeLayout } from './ui/Layout';
+import { Renderer } from './ui/Renderer';
 
 export class App {
-  private game: Mahjong;
+  private session = new GameSession();
+  private saves = new SaveKeeper(new GameStorage());
+  private sound = new SoundManager();
+  private timer = new SecondTimer(() => this.onSecond());
+  private matchAnimation = new MatchAnimation();
+  private display: Display;
+  private layout: Layout;
   private renderer: Renderer;
-  private inputHandler: InputHandler;
-  private saves: SaveKeeper;
-  private timerInterval: number | null = null;
-  private animationFrameId: number | null = null;
-  private animating: boolean = false;
-  private matchAnimation: MatchAnimationData | null = null;
-  private matchAnimRafId: number | null = null;
-  private canvas: HTMLCanvasElement;
-  private sound: SoundManager;
+  private input: InputRouter;
+  private frameId: number | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas;
-    this.game = new Mahjong();
-    this.renderer = new Renderer(canvas);
-    this.saves = new SaveKeeper(new GameStorage());
-    this.sound = new SoundManager();
-    this.inputHandler = new InputHandler(canvas, (cmd) => this.handleCommand(cmd));
-    this.inputHandler.setBlocked(true); // until the saved game is restored
-
-    window.addEventListener('resize', () => {
-      this.renderer.resize();
-      this.render();
-    });
-
-    // Auto-save on visibility change (tab switch, app background)
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) {
-        if (this.game.isPlayState()) {
-          this.game.pause();
-          this.render();
-        }
-        this.saveGame();
-      }
-    });
-
-    // Auto-save on pagehide (more reliable on mobile than beforeunload)
-    window.addEventListener('pagehide', () => {
-      this.saveGame();
-    });
-
-    // Auto-save on beforeunload (desktop fallback)
-    window.addEventListener('beforeunload', () => {
-      this.saveGame();
-    });
-
+    this.display = new CanvasDisplay(canvas);
+    this.layout = computeLayout(this.display.width, this.display.height);
+    this.renderer = new Renderer(this.display);
+    this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c));
+    this.input.blocked = true; // until the saved game is restored
+    this.input.listen(new PointerDevice(this.display));
+    this.watchPage();
     this.init();
   }
 
+  private watchPage(): void {
+    window.addEventListener('resize', () => {
+      this.display.resize();
+      this.layout = computeLayout(this.display.width, this.display.height);
+      this.renderer.setLayout(this.layout);
+      this.render();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) return;
+      this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+      this.saveGame();
+      this.render();
+    });
+    // pagehide is more reliable on mobile, beforeunload is the desktop fallback
+    window.addEventListener('pagehide', () => this.saveGame());
+    window.addEventListener('beforeunload', () => this.saveGame());
+  }
+
   private async init(): Promise<void> {
-    // Load image assets and recreate renderer with them
     try {
       const assets = new AssetGenerator(50);
       await assets.loadImages();
-      this.renderer = new Renderer(this.canvas, assets);
+      this.renderer.setAssets(assets);
     } catch {
       // Keep the default renderer with fallback assets
     }
-
-    await this.loadGame();
-    this.inputHandler.setBlocked(false);
-  }
-
-  private handleCommand(cmd: GameCommand): void {
-    switch (cmd.type) {
-      case 'PLAY':
-        this.sound.playClick();
-        this.game.play();
-        this.startTimer();
-        this.saveGame();
-        break;
-
-      case 'PAUSE':
-        this.sound.playClick();
-        this.game.pause();
-        this.stopTimer();
-        this.saveGame();
-        break;
-
-      case 'RESUME':
-        this.sound.playClick();
-        this.game.play();
-        this.startTimer();
-        break;
-
-      case 'REMOVE':
-        if (this.game.isPlayState()) {
-          const previewBlocks = this.game.previewRemovableBlocks(cmd.x, cmd.y);
-          if (previewBlocks.length > 0) {
-            this.sound.playMatch();
-            const blocks = previewBlocks.map(b => ({ x: b.x, y: b.y, type: b.type }));
-            this.game.removeBlock(cmd.x, cmd.y);
-            this.startMatchAnimation(cmd.x, cmd.y, blocks);
-            return; // Animation handles render and win check
-          } else {
-            this.sound.playFail();
-            this.game.removeBlock(cmd.x, cmd.y);
-          }
-        }
-        break;
-
-      case 'HINT':
-        this.sound.playHint();
-        this.game.updateHint();
-        break;
-
-      case 'NEW_GAME':
-        this.sound.playClick();
-        this.stopTimer();
-        this.game.newGame();
-        this.saveGame();
-        break;
-
-      case 'TRY_AGAIN':
-        this.sound.playClick();
-        this.stopTimer();
-        this.game.tryAgain();
-        this.saveGame();
-        break;
-
-      case 'WIN_CONTINUE':
-        this.sound.playClick();
-        this.game.idle();
-        this.saveGame();
-        break;
-
-      case 'CHALLENGE':
-        this.sound.playClick();
-        this.stopTimer();
-        this.game.challengeNextStage();
-        this.saveGame();
-        break;
-
-      case 'RESUME_SAVED':
-        this.sound.playClick();
-        this.loadGame();
-        return;
-
-      case 'MUTE_TOGGLE':
-        this.sound.toggleMute();
-        break;
+    const result = await this.saves.restore((data) => this.session.restore(data));
+    if (result === 'unreadable' || result === 'unavailable') {
+      console.error('Failed to load game:', result);
     }
-
-    this.inputHandler.setCurrentState(this.game.getState());
+    if (this.session.state === GameStateType.PLAY) this.timer.start();
+    this.input.blocked = false;
     this.render();
   }
 
-  private startTimer(): void {
-    this.stopTimer();
-    this.timerInterval = window.setInterval(() => {
-      if (this.animating) return;  // Skip tick during animation
-      if (this.game.isPlayState()) {
-        const alive = this.game.tick();
-        if (!alive) {
-          this.sound.playGameOver();
-          this.game.gameoverState();
-          this.stopTimer();
-          this.saveGame();
-        } else {
-          const time = this.game.getTime();
-          if (time > 0 && time <= 5) {
-            this.sound.playTimerWarning();
-          }
-        }
-        this.render();
-      }
-    }, 1000);
+  private view(): InputView {
+    const { state, canChallenge } = this.session;
+    return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
   }
 
-  private stopTimer(): void {
-    if (this.timerInterval !== null) {
-      clearInterval(this.timerInterval);
-      this.timerInterval = null;
+  private handleCommand(cmd: AppCommand): void {
+    if (cmd.type === 'MUTE_TOGGLE') {
+      this.sound.toggleMute();
+    } else {
+      if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT') this.sound.playClick();
+      this.handleEvents(this.session.dispatch(cmd));
+    }
+    this.render();
+  }
+
+  private onSecond(): void {
+    if (this.matchAnimation.running) return; // the clock waits for the animation
+    this.handleEvents(this.session.tick());
+    this.render();
+  }
+
+  private handleEvents(events: GameEvent[]): void {
+    for (const e of events) {
+      switch (e.t) {
+        case 'matched':
+          this.sound.playMatch();
+          this.input.blocked = true;
+          this.matchAnimation.start(e.x, e.y, e.blocks, () => this.render(), () => {
+            this.input.blocked = false;
+            this.handleEvents(this.session.finish());
+            this.render();
+          });
+          break;
+        case 'missed':
+          this.sound.playFail();
+          break;
+        case 'hint':
+          this.sound.playHint();
+          break;
+        case 'timeLow':
+          this.sound.playTimerWarning();
+          break;
+        case 'reshuffled':
+          break;
+        case 'state':
+          if (e.state === GameStateType.PLAY) this.timer.start();
+          else this.timer.stop();
+          if (e.state === GameStateType.END) this.sound.playWin();
+          if (e.state === GameStateType.GAMEOVER) this.sound.playGameOver();
+          this.saveGame();
+          break;
+      }
     }
   }
 
   private render(): void {
-    if (this.animationFrameId !== null) {
-      cancelAnimationFrame(this.animationFrameId);
-    }
-    this.animationFrameId = requestAnimationFrame(() => {
-      const board = this.game.getBoard();
-      const hintBlock = board.getHint();
-      const hintBlocks = board.getHintBlocks();
-
-      const renderState: RenderState = {
-        board: board.getBoard(),
+    if (this.frameId !== null) return;
+    this.frameId = requestAnimationFrame(() => {
+      this.frameId = null;
+      const game = this.session.model;
+      const { state, buttons } = this.view();
+      this.renderer.render({
+        board: game.getBoard().getBoard(),
         boardWidth: BoardProfile.boardWidth,
         boardHeight: BoardProfile.boardHeight,
-        state: this.game.getState(),
-        score: this.game.getScore(),
-        highScore: this.game.getHighScore(),
-        stage: this.game.getStage(),
-        time: this.game.getTime(),
+        state,
+        score: game.getScore(),
+        highScore: game.getHighScore(),
+        stage: game.getStage(),
+        time: game.getTime(),
         maxTime: 60,
-        hintCount: this.game.getHintCount(),
-        hintBlock: hintBlock ? { x: hintBlock.x, y: hintBlock.y } : null,
-        hintBlocks: hintBlocks.map(b => ({ x: b.x, y: b.y, type: b.type })),
-        lastRemovedBlocks: [],
-        animationProgress: 1,
-        matchAnimation: this.matchAnimation,
+        hintCount: game.getHintCount(),
+        hintBlocks: game.getBoard().getHintBlocks().map(({ x, y, type }) => ({ x, y, type })),
+        matchAnimation: this.matchAnimation.data,
         muted: this.sound.muted,
-      };
-
-      this.renderer.render(renderState);
-      this.animationFrameId = null;
+        buttons,
+      });
     });
-  }
-
-  private startMatchAnimation(clickX: number, clickY: number, blocks: {x: number; y: number; type: number}[]): void {
-    this.animating = true;
-    this.inputHandler.setBlocked(true);
-    this.matchAnimation = {
-      clickX, clickY,
-      matchedBlocks: blocks,
-      progress: 0,
-    };
-    const startTime = performance.now();
-    const duration = 450; // ms
-
-    const animate = (now: number) => {
-      const elapsed = now - startTime;
-      const progress = Math.min(1.0, elapsed / duration);
-      this.matchAnimation = { ...this.matchAnimation!, progress };
-      this.render();
-
-      if (progress < 1.0) {
-        this.matchAnimRafId = requestAnimationFrame(animate);
-      } else {
-        this.animating = false;
-        this.inputHandler.setBlocked(false);
-        this.matchAnimation = null;
-        this.matchAnimRafId = null;
-        // Check win condition after animation
-        if (this.game.isFinishGame()) {
-          this.sound.playWin();
-          this.game.winState();
-          this.stopTimer();
-          this.saveGame();
-          this.inputHandler.setCurrentState(this.game.getState());
-        }
-        this.render();
-      }
-    };
-    this.matchAnimRafId = requestAnimationFrame(animate);
   }
 
   private async saveGame(): Promise<void> {
     try {
-      await this.saves.save(this.game.toJSON());
+      await this.saves.save(this.session.toJSON());
     } catch (e) {
       console.error('Failed to save game:', e);
     }
-  }
-
-  private async loadGame(): Promise<void> {
-    const result = await this.saves.restore((data) => {
-      const game = new Mahjong();
-      game.fromJSON(data); // on a throw the current game stays untouched
-      this.game = game;
-    });
-    if (result === 'unreadable' || result === 'unavailable') {
-      console.error('Failed to load game:', result);
-    }
-    if (this.game.isPlayState()) {
-      this.startTimer();
-    }
-    this.inputHandler.setCurrentState(this.game.getState());
-    this.render();
   }
 }

@@ -11,300 +11,679 @@ function __require(name) {
   return __exports[name];
 }
 
-// --- game/Block.js ---
-__modules['game/Block'] = function(exports) {
-class Block {
-    constructor(xOrBlock, y) {
-        this.type = 0;
-        this.x = 0;
-        this.y = 0;
-        this.far = 0;
-        if (xOrBlock === undefined) {
-            // default
-        }
-        else if (typeof xOrBlock === 'object') {
-            this.type = xOrBlock.type;
-            this.x = xOrBlock.x;
-            this.y = xOrBlock.y;
-            this.far = xOrBlock.far;
-        }
-        else {
-            this.x = xOrBlock;
-            this.y = y ?? 0;
-        }
+// --- main.js ---
+__modules['main'] = function(exports) {
+var App = __require('App').App;
+window.addEventListener('DOMContentLoaded', () => {
+    const canvas = document.getElementById('gameCanvas');
+    if (!canvas) {
+        console.error('Canvas element not found');
+        return;
     }
-    set(type, x, y, far) {
-        this.type = type;
-        this.x = x;
-        this.y = y;
-        this.far = far ?? 0;
-    }
-    clone() {
-        const b = new Block();
-        b.type = this.type;
-        b.x = this.x;
-        b.y = this.y;
-        b.far = this.far;
-        return b;
-    }
-}
-//# sourceMappingURL=Block.js.map
-  try { exports.Block = Block; } catch(e) {}
+    new App(canvas);
+});
+//# sourceMappingURL=main.js.map
 };
 
-// --- game/GameState.js ---
-__modules['game/GameState'] = function(exports) {
-const GameStateType = {
-    NONE: 0,
-    IDLE: 1,
-    PLAY: 2,
-    PAUSE: 3,
-    END: 4,
-    GAMEOVER: 5,
+// --- App.js ---
+__modules['App'] = function(exports) {
+// 조립: 진행(GameSession)에서 일어난 일을 화면, 소리, 저장, 시계에 전한다.
+var MatchAnimation = __require('app/MatchAnimation').MatchAnimation;
+var SecondTimer = __require('app/SecondTimer').SecondTimer;
+var SoundManager = __require('audio/SoundManager').SoundManager;
+var CanvasDisplay = __require('display/Display').CanvasDisplay;
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GameSession = __require('game/GameSession').GameSession;
+var GameStateType = __require('game/GameState').GameStateType;
+var InputRouter = __require('input/InputRouter').InputRouter;
+var PointerDevice = __require('input/devices/pointer').PointerDevice;
+var GameStorage = __require('storage/GameStorage').GameStorage;
+var SaveKeeper = __require('storage/SaveKeeper').SaveKeeper;
+var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
+var buttonsFor = __require('ui/Layout').buttonsFor;
+var computeLayout = __require('ui/Layout').computeLayout;
+var Renderer = __require('ui/Renderer').Renderer;
+class App {
+    constructor(canvas) {
+        this.session = new GameSession();
+        this.saves = new SaveKeeper(new GameStorage());
+        this.sound = new SoundManager();
+        this.timer = new SecondTimer(() => this.onSecond());
+        this.matchAnimation = new MatchAnimation();
+        this.frameId = null;
+        this.display = new CanvasDisplay(canvas);
+        this.layout = computeLayout(this.display.width, this.display.height);
+        this.renderer = new Renderer(this.display);
+        this.input = new InputRouter(() => this.view(), (c) => this.handleCommand(c));
+        this.input.blocked = true; // until the saved game is restored
+        this.input.listen(new PointerDevice(this.display));
+        this.watchPage();
+        this.init();
+    }
+    watchPage() {
+        window.addEventListener('resize', () => {
+            this.display.resize();
+            this.layout = computeLayout(this.display.width, this.display.height);
+            this.renderer.setLayout(this.layout);
+            this.render();
+        });
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden)
+                return;
+            this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+            this.saveGame();
+            this.render();
+        });
+        // pagehide is more reliable on mobile, beforeunload is the desktop fallback
+        window.addEventListener('pagehide', () => this.saveGame());
+        window.addEventListener('beforeunload', () => this.saveGame());
+    }
+    async init() {
+        try {
+            const assets = new AssetGenerator(50);
+            await assets.loadImages();
+            this.renderer.setAssets(assets);
+        }
+        catch {
+            // Keep the default renderer with fallback assets
+        }
+        const result = await this.saves.restore((data) => this.session.restore(data));
+        if (result === 'unreadable' || result === 'unavailable') {
+            console.error('Failed to load game:', result);
+        }
+        if (this.session.state === GameStateType.PLAY)
+            this.timer.start();
+        this.input.blocked = false;
+        this.render();
+    }
+    view() {
+        const { state, canChallenge } = this.session;
+        return { state, layout: this.layout, buttons: buttonsFor(state, this.layout, canChallenge) };
+    }
+    handleCommand(cmd) {
+        if (cmd.type === 'MUTE_TOGGLE') {
+            this.sound.toggleMute();
+        }
+        else {
+            if (cmd.type !== 'REMOVE' && cmd.type !== 'HINT')
+                this.sound.playClick();
+            this.handleEvents(this.session.dispatch(cmd));
+        }
+        this.render();
+    }
+    onSecond() {
+        if (this.matchAnimation.running)
+            return; // the clock waits for the animation
+        this.handleEvents(this.session.tick());
+        this.render();
+    }
+    handleEvents(events) {
+        for (const e of events) {
+            switch (e.t) {
+                case 'matched':
+                    this.sound.playMatch();
+                    this.input.blocked = true;
+                    this.matchAnimation.start(e.x, e.y, e.blocks, () => this.render(), () => {
+                        this.input.blocked = false;
+                        this.handleEvents(this.session.finish());
+                        this.render();
+                    });
+                    break;
+                case 'missed':
+                    this.sound.playFail();
+                    break;
+                case 'hint':
+                    this.sound.playHint();
+                    break;
+                case 'timeLow':
+                    this.sound.playTimerWarning();
+                    break;
+                case 'reshuffled':
+                    break;
+                case 'state':
+                    if (e.state === GameStateType.PLAY)
+                        this.timer.start();
+                    else
+                        this.timer.stop();
+                    if (e.state === GameStateType.END)
+                        this.sound.playWin();
+                    if (e.state === GameStateType.GAMEOVER)
+                        this.sound.playGameOver();
+                    this.saveGame();
+                    break;
+            }
+        }
+    }
+    render() {
+        if (this.frameId !== null)
+            return;
+        this.frameId = requestAnimationFrame(() => {
+            this.frameId = null;
+            const game = this.session.model;
+            const { state, buttons } = this.view();
+            this.renderer.render({
+                board: game.getBoard().getBoard(),
+                boardWidth: BoardProfile.boardWidth,
+                boardHeight: BoardProfile.boardHeight,
+                state,
+                score: game.getScore(),
+                highScore: game.getHighScore(),
+                stage: game.getStage(),
+                time: game.getTime(),
+                maxTime: 60,
+                hintCount: game.getHintCount(),
+                hintBlocks: game.getBoard().getHintBlocks().map(({ x, y, type }) => ({ x, y, type })),
+                matchAnimation: this.matchAnimation.data,
+                muted: this.sound.muted,
+                buttons,
+            });
+        });
+    }
+    async saveGame() {
+        try {
+            await this.saves.save(this.session.toJSON());
+        }
+        catch (e) {
+            console.error('Failed to save game:', e);
+        }
+    }
+}
+//# sourceMappingURL=App.js.map
+  try { exports.App = App; } catch(e) {}
 };
-//# sourceMappingURL=GameState.js.map
-  try { exports.GameStateType = GameStateType; } catch(e) {}
+
+// --- app/MatchAnimation.js ---
+__modules['app/MatchAnimation'] = function(exports) {
+const DURATION = 450; // ms
+/** 지운 짝이 이어졌다 사라지는 연출의 시간을 잰다. 그리기는 Renderer 가 한다. */
+class MatchAnimation {
+    constructor() {
+        this.data = null;
+    }
+    get running() { return this.data !== null; }
+    start(clickX, clickY, matchedBlocks, onFrame, onDone) {
+        const startTime = performance.now();
+        this.data = { clickX, clickY, matchedBlocks, progress: 0 };
+        const step = (now) => {
+            const progress = Math.max(0, Math.min(1, (now - startTime) / DURATION));
+            if (progress < 1) {
+                this.data = { clickX, clickY, matchedBlocks, progress };
+                onFrame();
+                requestAnimationFrame(step);
+            }
+            else {
+                this.data = null;
+                onDone();
+            }
+        };
+        requestAnimationFrame(step);
+    }
+}
+//# sourceMappingURL=MatchAnimation.js.map
+  try { exports.DURATION = DURATION; } catch(e) {}
+  try { exports.MatchAnimation = MatchAnimation; } catch(e) {}
+};
+
+// --- app/SecondTimer.js ---
+__modules['app/SecondTimer'] = function(exports) {
+/** 1초마다 부른다. */
+class SecondTimer {
+    constructor(onSecond) {
+        this.onSecond = onSecond;
+        this.id = null;
+    }
+    start() {
+        this.stop();
+        this.id = window.setInterval(this.onSecond, 1000);
+    }
+    stop() {
+        if (this.id === null)
+            return;
+        clearInterval(this.id);
+        this.id = null;
+    }
+}
+//# sourceMappingURL=SecondTimer.js.map
+  try { exports.SecondTimer = SecondTimer; } catch(e) {}
+};
+
+// --- audio/SoundManager.js ---
+__modules['audio/SoundManager'] = function(exports) {
+class SoundManager {
+    constructor() {
+        this.ctx = null;
+        this._muted = false;
+        const saved = localStorage.getItem('imagematch_muted');
+        if (saved === 'true')
+            this._muted = true;
+    }
+    get muted() {
+        return this._muted;
+    }
+    toggleMute() {
+        this._muted = !this._muted;
+        localStorage.setItem('imagematch_muted', String(this._muted));
+    }
+    getCtx() {
+        if (this._muted)
+            return null;
+        if (!this.ctx) {
+            try {
+                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            catch {
+                return null;
+            }
+        }
+        if (this.ctx.state === 'suspended') {
+            this.ctx.resume();
+        }
+        return this.ctx;
+    }
+    playTone(freq, duration, type = 'sine', volume = 0.15, delay = 0) {
+        const ctx = this.getCtx();
+        if (!ctx)
+            return;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(volume, ctx.currentTime + delay);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + duration);
+    }
+    /** Two ascending tones - match found */
+    playMatch() {
+        this.playTone(523, 0.12, 'sine', 0.15, 0);
+        this.playTone(659, 0.15, 'sine', 0.15, 0.08);
+    }
+    /** Short low bump - no match / invalid click */
+    playFail() {
+        this.playTone(180, 0.15, 'triangle', 0.12);
+    }
+    /** Quick click sound */
+    playClick() {
+        this.playTone(800, 0.04, 'sine', 0.08);
+    }
+    /** Ascending arpeggio - stage clear */
+    playWin() {
+        this.playTone(523, 0.15, 'sine', 0.15, 0);
+        this.playTone(659, 0.15, 'sine', 0.15, 0.12);
+        this.playTone(784, 0.15, 'sine', 0.15, 0.24);
+        this.playTone(1047, 0.3, 'sine', 0.18, 0.36);
+    }
+    /** Descending tones - game over */
+    playGameOver() {
+        this.playTone(440, 0.25, 'sine', 0.12, 0);
+        this.playTone(370, 0.25, 'sine', 0.12, 0.2);
+        this.playTone(330, 0.25, 'sine', 0.12, 0.4);
+        this.playTone(262, 0.5, 'triangle', 0.1, 0.6);
+    }
+    /** Short urgent beep - timer warning */
+    playTimerWarning() {
+        this.playTone(880, 0.08, 'square', 0.06);
+    }
+    /** Sparkle shimmer - hint used */
+    playHint() {
+        this.playTone(1200, 0.08, 'sine', 0.08, 0);
+        this.playTone(1600, 0.08, 'sine', 0.06, 0.06);
+        this.playTone(2000, 0.1, 'sine', 0.04, 0.12);
+    }
+}
+//# sourceMappingURL=SoundManager.js.map
+  try { exports.SoundManager = SoundManager; } catch(e) {}
+};
+
+// --- display/Display.js ---
+__modules['display/Display'] = function(exports) {
+/** 창을 가득 채운 캔버스. */
+class CanvasDisplay {
+    constructor(canvas) {
+        this.width = 0;
+        this.height = 0;
+        this.surface = canvas;
+        this.ctx = canvas.getContext('2d');
+        this.resize();
+    }
+    resize() {
+        const dpr = window.devicePixelRatio || 1;
+        this.width = window.innerWidth;
+        this.height = window.innerHeight;
+        this.surface.style.width = this.width + 'px';
+        this.surface.style.height = this.height + 'px';
+        this.surface.width = this.width * dpr;
+        this.surface.height = this.height * dpr;
+        this.ctx.scale(dpr, dpr);
+        this.ctx.imageSmoothingEnabled = true;
+        this.ctx.imageSmoothingQuality = 'high';
+    }
+    toLocal(clientX, clientY) {
+        const rect = this.surface.getBoundingClientRect();
+        return { x: clientX - rect.left, y: clientY - rect.top };
+    }
+}
+//# sourceMappingURL=Display.js.map
+  try { exports.CanvasDisplay = CanvasDisplay; } catch(e) {}
 };
 
 // --- game/BoardProfile.js ---
 __modules['game/BoardProfile'] = function(exports) {
+// 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
+// 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    // Button image indices
-    NEW_GAME_BUTTON: 0,
-    ABOUT_BUTTON: 1,
-    RANKING_BUTTON: 2,
-    QUIT_BUTTON: 3,
-    START_BUTTON: 4,
-    PAUSE_BUTTON: 5,
-    RESUME_BUTTON: 6,
-    WIN_BUTTON: 7,
-    TIMER_BAR: 8,
-    GAME_OVER: 9,
-    NUMBER_1: 10,
-    NUMBER_2: 11,
-    NUMBER_3: 12,
-    NUMBER_4: 13,
-    NUMBER_5: 14,
-    SMALL_NUMBER_0: 15,
-    SMALL_NUMBER_1: 16,
-    SMALL_NUMBER_2: 17,
-    SMALL_NUMBER_3: 18,
-    SMALL_NUMBER_4: 19,
-    SMALL_NUMBER_5: 20,
-    SMALL_NUMBER_6: 21,
-    SMALL_NUMBER_7: 22,
-    SMALL_NUMBER_8: 23,
-    SMALL_NUMBER_9: 24,
-    HIGH_SCORE_BUTTON: 25,
-    TRY_AGAIN_BUTTON: 26,
-    HINT_BUTTON: 27,
-    CHALLENGE_BUTTON: 28,
     versionName: '1.0.0',
-    screenW: 1080,
-    screenH: 1820,
-    blockSize: 130,
-    startX: 0,
-    startY: 130,
-    endX: 1080,
-    endY: 1820,
-    buttonW: 400,
-    buttonH: 130,
-    buttonX: 340,
-    buttonY: 50,
     boardWidth: 8,
     boardHeight: 12,
     blockKind: 65,
+    // Item tiles
     MASTER_CHO: 2,
-    HINT: 66, // blockKind + 1
     HINT_TILE: 7,
     SMALL_TIMER: 24,
     BIG_TIMER: 43,
-    NANHEE: 67, // HINT + 1
-    setScreenSize(w, h) {
-        this.screenW = w;
-        this.screenH = h;
-        const widthBlockSize = Math.floor(h / (this.boardHeight + 5.5));
-        let bs = Math.floor(w / this.boardWidth);
-        bs = bs <= widthBlockSize ? bs : widthBlockSize;
-        this.blockSize = bs;
-        this.startX = Math.floor((w - bs * this.boardWidth) / 2);
-        this.startY = Math.floor(bs * 1.5);
-        this.endX = this.startX + bs * this.boardWidth;
-        this.endY = this.startY + bs * this.boardHeight;
-        this.buttonW = bs * 4;
-        this.buttonH = Math.floor(bs * 1.5);
-        this.buttonX = Math.floor((w - this.buttonW) / 2);
-        this.buttonY = bs * 2;
-    }
+    // Special images
+    HINT: 66, // highlight drawn over hinted tiles, never on a board
+    NANHEE: 67, // only appears when a stuck board has 10 tiles or fewer left
 };
 //# sourceMappingURL=BoardProfile.js.map
   try { exports.BoardProfile = BoardProfile; } catch(e) {}
 };
 
-// --- game/GameInfo.js ---
-__modules['game/GameInfo'] = function(exports) {
-class GameInfo {
-    constructor() {
-        this.score = 0;
-        this.highScore = 0;
-        this.previousScore = 0;
-        this.highState = 1;
-        this.stage = 0;
-        this.DEFAULT_HINT = 3;
-        this.MAX_HINT = 9;
-        this.MAX_SCORE = 99999999;
-        this.previousHint = 0;
-        this.hint = 0;
-        this.MAX_TIME = 60;
-        this.MAX_STAGE = 1123;
-        this.time = 0;
-        this.score = 0;
-        this.highScore = 0;
-        this.previousScore = 0;
-        this.stage = 0;
-        this.highState = 1;
-        this.previousHint = 0;
-        this.hint = this.DEFAULT_HINT;
-        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1 in Android
+// --- game/GameSession.js ---
+__modules['game/GameSession'] = function(exports) {
+// 게임 진행: 행동(GameAction)을 받아 상태를 바꾸고 일어난 일(GameEvent)을 돌려준다.
+// 화면, 소리, 저장, 입력 장치를 모른다. 무엇을 보여 주고 들려줄지는 사건을 받은 쪽이 정한다.
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var Mahjong = __require('game/Mahjong').Mahjong;
+const ITEMS = [
+    BoardProfile.MASTER_CHO, BoardProfile.HINT_TILE, BoardProfile.SMALL_TIMER, BoardProfile.BIG_TIMER,
+];
+const TIME_LOW = 5;
+class GameSession {
+    constructor(create = () => new Mahjong()) {
+        this.create = create;
+        this.game = create();
     }
-    init() {
-        this.score = 0;
-        this.previousScore = 0;
-        this.hint = this.DEFAULT_HINT;
-        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
-    }
-    getHighStage() { return this.highState; }
-    setHighStage(stage) {
-        if (stage > this.MAX_STAGE)
-            stage = this.MAX_STAGE;
-        this.highState = stage;
-        return true;
-    }
-    updateHighStage() {
-        if ((this.stage + 1) > this.highState) {
-            this.highState = this.stage + 1;
-            if (this.highState > this.MAX_STAGE)
-                this.highState = this.MAX_STAGE;
+    /** 읽기 전용으로 쓴다. 바꾸는 일은 dispatch 로만 한다. */
+    get model() { return this.game; }
+    get state() { return this.game.getState(); }
+    /** 최고 스테이지에서 시작하는 것이 새 게임과 다른가. */
+    get canChallenge() { return this.game.getGameInfo().getHighStage() > 1; }
+    dispatch(action) {
+        const game = this.game;
+        switch (action.type) {
+            case 'PLAY':
+                return game.isIdleState() ? this.moved(() => game.play()) : [];
+            case 'PAUSE':
+                return game.isPlayState() ? this.moved(() => game.pause()) : [];
+            case 'RESUME':
+                return game.isPauseState() ? this.moved(() => game.play()) : [];
+            case 'NEW_GAME':
+                return this.moved(() => game.newGame());
+            case 'TRY_AGAIN':
+                return this.moved(() => game.tryAgain());
+            case 'CHALLENGE':
+                return this.moved(() => game.challengeNextStage());
+            case 'WIN_CONTINUE':
+                return game.isEndState() ? this.moved(() => game.idle()) : [];
+            case 'HINT':
+                return game.isPlayState() ? [{ t: 'hint', shown: game.updateHint() }] : [];
+            case 'REMOVE':
+                return game.isPlayState() ? this.remove(action.x, action.y) : [];
         }
     }
-    getStage() { return this.stage; }
-    setStage(newStage) {
-        newStage = newStage < 1 ? 1 : newStage;
-        this.stage = newStage > this.MAX_STAGE ? this.MAX_STAGE : newStage;
-        if (newStage === 1) {
-            this.init();
+    /** 1초가 지났다. */
+    tick() {
+        const game = this.game;
+        if (!game.isPlayState() || game.isFinishGame())
+            return [];
+        if (!game.tick())
+            return this.moved(() => game.gameoverState());
+        const time = game.getTime();
+        return time <= TIME_LOW ? [{ t: 'timeLow', time }] : [];
+    }
+    /** 판이 비었으면 이긴 것으로 한다. 마지막 짝의 연출이 끝난 뒤에 부른다. */
+    finish() {
+        const game = this.game;
+        const playing = game.isPlayState() || game.isPauseState();
+        return playing && game.isFinishGame() ? this.moved(() => game.winState()) : [];
+    }
+    toJSON() { return this.game.toJSON(); }
+    /** 저장을 이어받는다. 실패하면 던지고, 하던 게임은 그대로다. */
+    restore(data) {
+        const game = this.create();
+        game.fromJSON(data);
+        this.game = game;
+        this.finish(); // the page was closed while the last pair was still fading out
+    }
+    remove(x, y) {
+        const game = this.game;
+        const board = game.getBoard();
+        const blocks = game.previewRemovableBlocks(x, y).map(({ x, y, type }) => ({ x, y, type }));
+        const expected = board.getBoard().map(row => [...row]);
+        for (const b of blocks)
+            expected[b.y][b.x] = 0;
+        const nanheeBefore = this.hasNanhee();
+        game.removeBlock(x, y);
+        const events = blocks.length === 0
+            ? [{ t: 'missed', x, y }]
+            : [{
+                    t: 'matched', x, y, blocks,
+                    items: blocks.map(b => b.type).filter(t => ITEMS.includes(t)),
+                    cleared: game.isFinishGame(),
+                }];
+        // 지운 짝 말고도 달라졌으면 막힌 판을 다시 놓은 것이다
+        if (board.getBoard().some((row, j) => row.some((t, i) => t !== expected[j][i]))) {
+            events.push({ t: 'reshuffled', nanhee: !nanheeBefore && this.hasNanhee() });
+        }
+        return events;
+    }
+    hasNanhee() {
+        return this.game.getBoard().getBoard().some(row => row.includes(BoardProfile.NANHEE));
+    }
+    moved(change) {
+        change();
+        return [{ t: 'state', state: this.game.getState() }];
+    }
+}
+//# sourceMappingURL=GameSession.js.map
+  try { exports.ITEMS = ITEMS; } catch(e) {}
+  try { exports.TIME_LOW = TIME_LOW; } catch(e) {}
+  try { exports.GameSession = GameSession; } catch(e) {}
+};
+
+// --- game/Mahjong.js ---
+__modules['game/Mahjong'] = function(exports) {
+var Board = __require('game/Board').Board;
+var GameInfo = __require('game/GameInfo').GameInfo;
+var GameStateType = __require('game/GameState').GameStateType;
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+class Mahjong {
+    constructor(gameInfo, width = BoardProfile.boardWidth, height = BoardProfile.boardHeight, blockKind = BoardProfile.blockKind, random = Math.random) {
+        this.currentState = GameStateType.NONE;
+        this.previousState = GameStateType.NONE;
+        this.tryAgainFlag = false;
+        this.observers = [];
+        this.gameInfo = gameInfo ?? new GameInfo();
+        this.boardWidth = width;
+        this.boardHeight = height;
+        this.blockKind = blockKind;
+        this.board = new Board(width, height, blockKind, random);
+        this.board.setPlayState(this);
+        this.setState(GameStateType.IDLE);
+    }
+    addObserver(observer) {
+        this.observers.push(observer);
+    }
+    removeObserver(observer) {
+        this.observers = this.observers.filter(o => o !== observer);
+    }
+    notifyObservers() {
+        for (const observer of this.observers) {
+            observer(this.currentState);
+        }
+    }
+    // PlayStateCallback implementation
+    addTick(tick) {
+        this.gameInfo.addTick(tick);
+    }
+    addHint(hint) {
+        this.gameInfo.addHint(hint);
+    }
+    // State transitions
+    play() { return this.setState(GameStateType.PLAY); }
+    pause() { return this.setState(GameStateType.PAUSE); }
+    winState() { return this.setState(GameStateType.END); }
+    gameoverState() { return this.setState(GameStateType.GAMEOVER); }
+    idle() { return this.setState(GameStateType.IDLE); }
+    newGame() {
+        this.tryAgainFlag = false;
+        this.idle();
+        this.gameInfo.setStage(1);
+        this.initGame();
+        return true;
+    }
+    challengeNextStage() {
+        this.tryAgainFlag = false;
+        this.idle();
+        this.gameInfo.setStage(this.gameInfo.getHighStage());
+        this.initGame();
+        return true;
+    }
+    resumeGame() {
+        this.tryAgainFlag = true;
+        return this.idle();
+    }
+    tryAgain() {
+        this.tryAgainFlag = true;
+        return this.setState(GameStateType.IDLE);
+    }
+    setState(newState) {
+        switch (newState) {
+            case GameStateType.NONE:
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.NONE;
+                break;
+            case GameStateType.IDLE:
+                if (this.tryAgainFlag) {
+                    this.gameInfo.revert();
+                    this.initGame();
+                }
+                else if (this.currentState === GameStateType.PAUSE || this.currentState === GameStateType.GAMEOVER) {
+                    this.gameInfo.setStage(1);
+                    this.initGame();
+                }
+                else {
+                    this.gameInfo.stageUp();
+                    this.initGame();
+                }
+                this.tryAgainFlag = false;
+                this.gameInfo.initTime();
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.IDLE;
+                break;
+            case GameStateType.PLAY:
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.PLAY;
+                break;
+            case GameStateType.PAUSE:
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.PAUSE;
+                break;
+            case GameStateType.END:
+                this.gameInfo.updateHighStage();
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.END;
+                break;
+            case GameStateType.GAMEOVER:
+                this.previousState = this.currentState;
+                this.currentState = GameStateType.GAMEOVER;
+                break;
+        }
+        this.notifyObservers();
+        return true;
+    }
+    initGame() {
+        this.board.setStage(this.gameInfo.getStage());
+    }
+    // Preview which blocks would be removed (for animation), without modifying state
+    previewRemovableBlocks(x, y) {
+        return this.board.getRemovableBlocks(x, y);
+    }
+    // Game actions
+    removeBlock(x, y) {
+        if (this.currentState !== GameStateType.PLAY)
+            return false;
+        const result = this.board.removeBlock(x, y);
+        if (this.board.needShuffle()) {
+            this.board.shuffle();
+        }
+        if (result > 0) {
+            this.gameInfo.addTick(result);
+            const updateScore = this.gameInfo.calculatorScore(result, this.gameInfo.getTime());
+            this.gameInfo.addScore(updateScore);
+            return true;
         }
         else {
-            this.backup();
+            this.gameInfo.tick();
         }
-        this.stage = newStage;
+        return false;
     }
-    stageUp() {
-        this.stage = (this.stage + 1) % (this.MAX_STAGE + 1);
-        if ((this.stage % 3) === 2) {
-            this.addHint(1);
-        }
-        else if (this.stage > 15) {
-            this.addHint(Math.floor(this.stage / 10));
-        }
-        this.backup();
-    }
-    addScore(score) {
-        this.score += score;
-        this.score = this.score > this.MAX_SCORE ? this.MAX_SCORE : this.score;
-        this.updateHighScore();
-        return this.score;
-    }
-    setScore(score) { this.score = score; return true; }
-    setHighScore(score) {
-        score = score > this.MAX_SCORE ? this.MAX_SCORE : score;
-        this.highScore = score;
-        return true;
-    }
-    updateHighScore() {
-        if (this.score > this.highScore)
-            this.highScore = this.score;
-    }
-    getScore() { return this.score; }
-    getHighScore() { return this.highScore; }
-    // BUG FIX: Android version always returned 0. Now gives actual score.
-    calculatorScore(removedBlockCount, time) {
-        return removedBlockCount * 10 + time * 5;
-    }
-    revert() {
-        this.score = this.previousScore;
-        this.hint = this.previousHint;
-    }
-    backup() {
-        this.previousScore = this.score;
-        this.previousHint = this.hint;
-    }
-    getHint() { return this.hint; }
-    setHint(hint) {
-        if (hint < 0)
-            return 0;
-        this.hint = hint >= this.MAX_HINT ? this.MAX_HINT : hint;
-        return this.hint;
-    }
-    addHint(h) {
-        this.hint += h;
-        this.hint = this.hint > this.MAX_HINT ? this.MAX_HINT : this.hint;
-        this.hint = this.hint < 0 ? 0 : this.hint;
-        return this.hint;
-    }
-    getTime() { return this.time; }
-    setMaxTime(newMaxTime) {
-        this.MAX_TIME = newMaxTime;
-        return this.MAX_TIME;
-    }
-    addTick(t) {
-        if (t < 0)
+    updateHint() {
+        if (this.currentState !== GameStateType.PLAY)
             return false;
-        if (this.time < 20) {
-            this.time += 20;
-            return true;
+        if (this.board.needShuffle()) {
+            this.board.shuffle();
         }
-        this.time += t;
-        if (this.time > this.MAX_TIME) {
-            this.time = this.MAX_TIME;
-            return true;
+        if (this.gameInfo.getHint() < 1)
+            return false;
+        const result = this.board.updateHint();
+        if (result) {
+            this.gameInfo.addHint(-1);
         }
-        return this.time > 0;
+        return result;
     }
+    // Tick - called by timer
     tick() {
-        this.time--;
-        this.time = this.time < 0 ? 0 : this.time;
-        return this.time > 0;
+        return this.gameInfo.tick();
     }
-    initTime() {
-        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
-    }
-    // For serialization (save/load)
+    // Getters
+    getState() { return this.currentState; }
+    getBoard() { return this.board; }
+    getGameInfo() { return this.gameInfo; }
+    getStage() { return this.gameInfo.getStage(); }
+    getTime() { return this.gameInfo.getTime(); }
+    getScore() { return this.gameInfo.getScore(); }
+    getHighScore() { return this.gameInfo.getHighScore(); }
+    getHintCount() { return this.gameInfo.getHint(); }
+    isFinishGame() { return this.board.isClear(); }
+    isIdleState() { return this.currentState === GameStateType.IDLE; }
+    isPlayState() { return this.currentState === GameStateType.PLAY; }
+    isPauseState() { return this.currentState === GameStateType.PAUSE; }
+    isEndState() { return this.currentState === GameStateType.END; }
+    isGameoverState() { return this.currentState === GameStateType.GAMEOVER; }
+    // Serialization
     toJSON() {
         return {
-            score: this.score,
-            highScore: this.highScore,
-            previousScore: this.previousScore,
-            highState: this.highState,
-            stage: this.stage,
-            previousHint: this.previousHint,
-            hint: this.hint,
-            time: this.time,
+            gameInfo: this.gameInfo.toJSON(),
+            board: this.board.toJSON(),
+            state: this.currentState,
+            previousState: this.previousState,
         };
     }
     fromJSON(data) {
-        this.score = data.score ?? 0;
-        this.highScore = data.highScore ?? 0;
-        this.previousScore = data.previousScore ?? 0;
-        this.highState = data.highState ?? 1;
-        this.stage = data.stage ?? 0;
-        this.previousHint = data.previousHint ?? 0;
-        this.hint = data.hint ?? this.DEFAULT_HINT;
-        this.time = data.time ?? this.MAX_TIME;
+        this.gameInfo.fromJSON(data.gameInfo);
+        this.board.fromJSON(data.board);
+        this.board.setPlayState(this);
+        this.currentState = data.state;
+        this.previousState = data.previousState;
+        this.notifyObservers();
     }
 }
-//# sourceMappingURL=GameInfo.js.map
-  try { exports.GameInfo = GameInfo; } catch(e) {}
+//# sourceMappingURL=Mahjong.js.map
+  try { exports.Mahjong = Mahjong; } catch(e) {}
 };
 
 // --- game/Board.js ---
@@ -312,7 +691,8 @@ __modules['game/Board'] = function(exports) {
 var Block = __require('game/Block').Block;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
 class Board {
-    constructor(w, h, blockKind) {
+    constructor(w, h, blockKind, random = Math.random) {
+        this.random = random;
         this.blockCount = 0;
         this.state = null;
         this.hintBlocks = [];
@@ -337,7 +717,7 @@ class Board {
         const totalImages = BoardProfile.blockKind + 3; // block0..blockKind + hint + block99
         this.imageList = Array.from({ length: totalImages }, (_, i) => i);
         for (let i = 1; i <= this.blockKind; i++) {
-            const next = Math.floor(Math.random() * this.blockKind) + 1;
+            const next = Math.floor(this.random() * this.blockKind) + 1;
             if (i === next || next > this.blockKind)
                 continue;
             const tmp = this.imageList[i];
@@ -357,7 +737,7 @@ class Board {
         this.initBoard();
         this.hintBlocks = [];
         const blockStart = 1;
-        let blockTypeRange = Math.floor(Math.random() * 15) + 8 + stage;
+        let blockTypeRange = Math.floor(this.random() * 15) + 8 + stage;
         if (blockTypeRange > this.blockKind)
             blockTypeRange = this.blockKind;
         let loopCount = 1000;
@@ -388,7 +768,7 @@ class Board {
         }
     }
     insertBlockRange(blockStart, blockTypeRange) {
-        let blockType = (Math.floor(Math.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
+        let blockType = (Math.floor(this.random() * this.blockKind) % blockTypeRange + blockStart) % this.blockKind;
         if (blockType === this.EMPTY)
             blockType = this.EMPTY + 1;
         return this.insertBlockType(blockType);
@@ -399,12 +779,12 @@ class Board {
         let loopCount = 0;
         while (loopCount < MAX_LOOPCOUNT) {
             do {
-                oneX = Math.floor(Math.random() * (this.width - 3));
-                oneY = Math.floor(Math.random() * (this.height - 3));
+                oneX = Math.floor(this.random() * (this.width - 3));
+                oneY = Math.floor(this.random() * (this.height - 3));
             } while (this.board[oneY][oneX] !== this.EMPTY);
             do {
-                twoX = Math.floor(Math.random() * (this.width - oneX)) + oneX;
-                twoY = Math.floor(Math.random() * (this.height - oneY)) + oneY;
+                twoX = Math.floor(this.random() * (this.width - oneX)) + oneX;
+                twoY = Math.floor(this.random() * (this.height - oneY)) + oneY;
             } while (this.board[twoY][twoX] !== this.EMPTY);
             if (!this.isClosedBlock(oneX, oneY, twoX, twoY))
                 break;
@@ -625,207 +1005,383 @@ class Board {
   try { exports.Board = Board; } catch(e) {}
 };
 
-// --- game/Mahjong.js ---
-__modules['game/Mahjong'] = function(exports) {
-var Board = __require('game/Board').Board;
-var GameInfo = __require('game/GameInfo').GameInfo;
-var GameStateType = __require('game/GameState').GameStateType;
-var BoardProfile = __require('game/BoardProfile').BoardProfile;
-class Mahjong {
-    constructor(gameInfo, width = BoardProfile.boardWidth, height = BoardProfile.boardHeight, blockKind = BoardProfile.blockKind) {
-        this.currentState = GameStateType.NONE;
-        this.previousState = GameStateType.NONE;
-        this.tryAgainFlag = false;
-        this.observers = [];
-        this.gameInfo = gameInfo ?? new GameInfo();
-        this.boardWidth = width;
-        this.boardHeight = height;
-        this.blockKind = blockKind;
-        this.board = new Board(width, height, blockKind);
-        this.board.setPlayState(this);
-        this.setState(GameStateType.IDLE);
-    }
-    addObserver(observer) {
-        this.observers.push(observer);
-    }
-    removeObserver(observer) {
-        this.observers = this.observers.filter(o => o !== observer);
-    }
-    notifyObservers() {
-        for (const observer of this.observers) {
-            observer(this.currentState);
+// --- game/Block.js ---
+__modules['game/Block'] = function(exports) {
+class Block {
+    constructor(xOrBlock, y) {
+        this.type = 0;
+        this.x = 0;
+        this.y = 0;
+        this.far = 0;
+        if (xOrBlock === undefined) {
+            // default
         }
-    }
-    // PlayStateCallback implementation
-    addTick(tick) {
-        this.gameInfo.addTick(tick);
-    }
-    addHint(hint) {
-        this.gameInfo.addHint(hint);
-    }
-    // State transitions
-    play() { return this.setState(GameStateType.PLAY); }
-    pause() { return this.setState(GameStateType.PAUSE); }
-    winState() { return this.setState(GameStateType.END); }
-    gameoverState() { return this.setState(GameStateType.GAMEOVER); }
-    idle() { return this.setState(GameStateType.IDLE); }
-    newGame() {
-        this.tryAgainFlag = false;
-        this.idle();
-        this.gameInfo.setStage(1);
-        this.initGame();
-        return true;
-    }
-    challengeNextStage() {
-        this.tryAgainFlag = false;
-        this.idle();
-        this.gameInfo.setStage(this.gameInfo.getHighStage());
-        this.initGame();
-        return true;
-    }
-    resumeGame() {
-        this.tryAgainFlag = true;
-        return this.idle();
-    }
-    tryAgain() {
-        this.tryAgainFlag = true;
-        return this.setState(GameStateType.IDLE);
-    }
-    setState(newState) {
-        switch (newState) {
-            case GameStateType.NONE:
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.NONE;
-                break;
-            case GameStateType.IDLE:
-                if (this.tryAgainFlag) {
-                    this.gameInfo.revert();
-                    this.initGame();
-                }
-                else if (this.currentState === GameStateType.PAUSE || this.currentState === GameStateType.GAMEOVER) {
-                    this.gameInfo.setStage(1);
-                    this.initGame();
-                }
-                else {
-                    this.gameInfo.stageUp();
-                    this.initGame();
-                }
-                this.tryAgainFlag = false;
-                this.gameInfo.initTime();
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.IDLE;
-                break;
-            case GameStateType.PLAY:
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.PLAY;
-                break;
-            case GameStateType.PAUSE:
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.PAUSE;
-                break;
-            case GameStateType.END:
-                this.gameInfo.updateHighStage();
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.END;
-                break;
-            case GameStateType.GAMEOVER:
-                this.previousState = this.currentState;
-                this.currentState = GameStateType.GAMEOVER;
-                break;
-        }
-        this.notifyObservers();
-        return true;
-    }
-    initGame() {
-        this.board.setStage(this.gameInfo.getStage());
-    }
-    // Preview which blocks would be removed (for animation), without modifying state
-    previewRemovableBlocks(x, y) {
-        return this.board.getRemovableBlocks(x, y);
-    }
-    // Game actions
-    removeBlock(x, y) {
-        if (this.currentState !== GameStateType.PLAY)
-            return false;
-        const result = this.board.removeBlock(x, y);
-        if (this.board.needShuffle()) {
-            this.board.shuffle();
-        }
-        if (result > 0) {
-            this.gameInfo.addTick(result);
-            const updateScore = this.gameInfo.calculatorScore(result, this.gameInfo.getTime());
-            this.gameInfo.addScore(updateScore);
-            return true;
+        else if (typeof xOrBlock === 'object') {
+            this.type = xOrBlock.type;
+            this.x = xOrBlock.x;
+            this.y = xOrBlock.y;
+            this.far = xOrBlock.far;
         }
         else {
-            this.gameInfo.tick();
+            this.x = xOrBlock;
+            this.y = y ?? 0;
         }
-        return false;
     }
-    updateHint() {
-        if (this.currentState !== GameStateType.PLAY)
-            return false;
-        if (this.board.needShuffle()) {
-            this.board.shuffle();
-        }
-        if (this.gameInfo.getHint() < 1)
-            return false;
-        const result = this.board.updateHint();
-        if (result) {
-            this.gameInfo.addHint(-1);
-        }
-        return result;
+    set(type, x, y, far) {
+        this.type = type;
+        this.x = x;
+        this.y = y;
+        this.far = far ?? 0;
     }
-    // Tick - called by timer
+    clone() {
+        const b = new Block();
+        b.type = this.type;
+        b.x = this.x;
+        b.y = this.y;
+        b.far = this.far;
+        return b;
+    }
+}
+//# sourceMappingURL=Block.js.map
+  try { exports.Block = Block; } catch(e) {}
+};
+
+// --- game/GameInfo.js ---
+__modules['game/GameInfo'] = function(exports) {
+class GameInfo {
+    constructor() {
+        this.score = 0;
+        this.highScore = 0;
+        this.previousScore = 0;
+        this.highState = 1;
+        this.stage = 0;
+        this.DEFAULT_HINT = 3;
+        this.MAX_HINT = 9;
+        this.MAX_SCORE = 99999999;
+        this.previousHint = 0;
+        this.hint = 0;
+        this.MAX_TIME = 60;
+        this.MAX_STAGE = 1123;
+        this.time = 0;
+        this.score = 0;
+        this.highScore = 0;
+        this.previousScore = 0;
+        this.stage = 0;
+        this.highState = 1;
+        this.previousHint = 0;
+        this.hint = this.DEFAULT_HINT;
+        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1 in Android
+    }
+    init() {
+        this.score = 0;
+        this.previousScore = 0;
+        this.hint = this.DEFAULT_HINT;
+        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
+    }
+    getHighStage() { return this.highState; }
+    setHighStage(stage) {
+        if (stage > this.MAX_STAGE)
+            stage = this.MAX_STAGE;
+        this.highState = stage;
+        return true;
+    }
+    updateHighStage() {
+        if ((this.stage + 1) > this.highState) {
+            this.highState = this.stage + 1;
+            if (this.highState > this.MAX_STAGE)
+                this.highState = this.MAX_STAGE;
+        }
+    }
+    getStage() { return this.stage; }
+    setStage(newStage) {
+        newStage = newStage < 1 ? 1 : newStage;
+        this.stage = newStage > this.MAX_STAGE ? this.MAX_STAGE : newStage;
+        if (newStage === 1) {
+            this.init();
+        }
+        else {
+            this.backup();
+        }
+        this.stage = newStage;
+    }
+    stageUp() {
+        this.stage = (this.stage + 1) % (this.MAX_STAGE + 1);
+        if ((this.stage % 3) === 2) {
+            this.addHint(1);
+        }
+        else if (this.stage > 15) {
+            this.addHint(Math.floor(this.stage / 10));
+        }
+        this.backup();
+    }
+    addScore(score) {
+        this.score += score;
+        this.score = this.score > this.MAX_SCORE ? this.MAX_SCORE : this.score;
+        this.updateHighScore();
+        return this.score;
+    }
+    setScore(score) { this.score = score; return true; }
+    setHighScore(score) {
+        score = score > this.MAX_SCORE ? this.MAX_SCORE : score;
+        this.highScore = score;
+        return true;
+    }
+    updateHighScore() {
+        if (this.score > this.highScore)
+            this.highScore = this.score;
+    }
+    getScore() { return this.score; }
+    getHighScore() { return this.highScore; }
+    // BUG FIX: Android version always returned 0. Now gives actual score.
+    calculatorScore(removedBlockCount, time) {
+        return removedBlockCount * 10 + time * 5;
+    }
+    revert() {
+        this.score = this.previousScore;
+        this.hint = this.previousHint;
+    }
+    backup() {
+        this.previousScore = this.score;
+        this.previousHint = this.hint;
+    }
+    getHint() { return this.hint; }
+    setHint(hint) {
+        if (hint < 0)
+            return 0;
+        this.hint = hint >= this.MAX_HINT ? this.MAX_HINT : hint;
+        return this.hint;
+    }
+    addHint(h) {
+        this.hint += h;
+        this.hint = this.hint > this.MAX_HINT ? this.MAX_HINT : this.hint;
+        this.hint = this.hint < 0 ? 0 : this.hint;
+        return this.hint;
+    }
+    getTime() { return this.time; }
+    setMaxTime(newMaxTime) {
+        this.MAX_TIME = newMaxTime;
+        return this.MAX_TIME;
+    }
+    addTick(t) {
+        if (t < 0)
+            return false;
+        if (this.time < 20) {
+            this.time += 20;
+            return true;
+        }
+        this.time += t;
+        if (this.time > this.MAX_TIME) {
+            this.time = this.MAX_TIME;
+            return true;
+        }
+        return this.time > 0;
+    }
     tick() {
-        return this.gameInfo.tick();
+        this.time--;
+        this.time = this.time < 0 ? 0 : this.time;
+        return this.time > 0;
     }
-    // Getters
-    getState() { return this.currentState; }
-    getBoard() { return this.board; }
-    getGameInfo() { return this.gameInfo; }
-    getStage() { return this.gameInfo.getStage(); }
-    getTime() { return this.gameInfo.getTime(); }
-    getScore() { return this.gameInfo.getScore(); }
-    getHighScore() { return this.gameInfo.getHighScore(); }
-    getHintCount() { return this.gameInfo.getHint(); }
-    isFinishGame() { return this.board.isClear(); }
-    isIdleState() { return this.currentState === GameStateType.IDLE; }
-    isPlayState() { return this.currentState === GameStateType.PLAY; }
-    isPauseState() { return this.currentState === GameStateType.PAUSE; }
-    isEndState() { return this.currentState === GameStateType.END; }
-    isGameoverState() { return this.currentState === GameStateType.GAMEOVER; }
-    // Serialization
+    initTime() {
+        this.time = this.MAX_TIME; // BUG FIX: was MAX_TIME+1
+    }
+    // For serialization (save/load)
     toJSON() {
         return {
-            gameInfo: this.gameInfo.toJSON(),
-            board: this.board.toJSON(),
-            state: this.currentState,
-            previousState: this.previousState,
+            score: this.score,
+            highScore: this.highScore,
+            previousScore: this.previousScore,
+            highState: this.highState,
+            stage: this.stage,
+            previousHint: this.previousHint,
+            hint: this.hint,
+            time: this.time,
         };
     }
     fromJSON(data) {
-        this.gameInfo.fromJSON(data.gameInfo);
-        this.board.fromJSON(data.board);
-        this.board.setPlayState(this);
-        this.currentState = data.state;
-        this.previousState = data.previousState;
-        this.notifyObservers();
+        this.score = data.score ?? 0;
+        this.highScore = data.highScore ?? 0;
+        this.previousScore = data.previousScore ?? 0;
+        this.highState = data.highState ?? 1;
+        this.stage = data.stage ?? 0;
+        this.previousHint = data.previousHint ?? 0;
+        this.hint = data.hint ?? this.DEFAULT_HINT;
+        this.time = data.time ?? this.MAX_TIME;
     }
 }
-//# sourceMappingURL=Mahjong.js.map
-  try { exports.Mahjong = Mahjong; } catch(e) {}
+//# sourceMappingURL=GameInfo.js.map
+  try { exports.GameInfo = GameInfo; } catch(e) {}
 };
 
-// --- game/index.js ---
-__modules['game/index'] = function(exports) {
-exports.Block = __require('game/Block').Block;
-exports.Board = __require('game/Board').Board;
-exports.BoardProfile = __require('game/BoardProfile').BoardProfile;
-exports.GameInfo = __require('game/GameInfo').GameInfo;
-exports.GameStateType = __require('game/GameState').GameStateType;
-exports.Mahjong = __require('game/Mahjong').Mahjong;
-//# sourceMappingURL=index.js.map
+// --- game/GameState.js ---
+__modules['game/GameState'] = function(exports) {
+const GameStateType = {
+    NONE: 0,
+    IDLE: 1,
+    PLAY: 2,
+    PAUSE: 3,
+    END: 4,
+    GAMEOVER: 5,
+};
+//# sourceMappingURL=GameState.js.map
+  try { exports.GameStateType = GameStateType; } catch(e) {}
+};
+
+// --- input/InputRouter.js ---
+__modules['input/InputRouter'] = function(exports) {
+// 장치가 내보낸 명령의 뜻을 지금 화면에 맞춰 푼다. 상태를 따로 기억하지 않고 늘 물어본다.
+var GameStateType = __require('game/GameState').GameStateType;
+var cellAt = __require('ui/Layout').cellAt;
+var contains = __require('ui/Layout').contains;
+/** 누른 채 이만큼(칸의 배수) 넘게 움직이면 누르기가 아니다. */
+const TAP_SLOP = 0.6;
+class InputRouter {
+    constructor(view, send) {
+        this.view = view;
+        this.send = send;
+        /** 연출이나 불러오기 동안 입력을 받지 않는다. */
+        this.blocked = false;
+        this.pressed = null;
+    }
+    listen(...devices) {
+        for (const d of devices)
+            d.bind(this);
+    }
+    emit(c) {
+        switch (c.t) {
+            case 'down':
+                this.pressed = { x: c.x, y: c.y };
+                break;
+            case 'cancel':
+                this.pressed = null;
+                break;
+            case 'up': {
+                const from = this.pressed;
+                this.pressed = null;
+                if (!from || this.blocked)
+                    return;
+                const view = this.view();
+                if (Math.hypot(c.x - from.x, c.y - from.y) <= view.layout.blockSize * TAP_SLOP)
+                    this.tap(from, view);
+                break;
+            }
+        }
+    }
+    tap(p, view) {
+        const cell = view.state === GameStateType.PLAY ? cellAt(view.layout, p) : null;
+        if (cell) {
+            this.send({ type: 'REMOVE', ...cell });
+            return;
+        }
+        const button = view.buttons.find(b => contains(b.hit ?? b, p));
+        if (button)
+            this.send(button.command);
+    }
+}
+//# sourceMappingURL=InputRouter.js.map
+  try { exports.TAP_SLOP = TAP_SLOP; } catch(e) {}
+  try { exports.InputRouter = InputRouter; } catch(e) {}
+};
+
+// --- ui/Layout.js ---
+__modules['ui/Layout'] = function(exports) {
+// 화면 배치: 판과 단추가 어디에 있는가. 그리는 쪽(Renderer)과 누르는 쪽(InputRouter)이 같은 값을 쓴다.
+var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var GameStateType = __require('game/GameState').GameStateType;
+function computeLayout(width, height) {
+    const { boardWidth, boardHeight } = BoardProfile;
+    const blockSize = Math.min(Math.floor(width / boardWidth), Math.floor(height / (boardHeight + 5.5)));
+    const startX = Math.floor((width - blockSize * boardWidth) / 2);
+    const startY = Math.floor(blockSize * 1.5);
+    const buttonW = blockSize * 4;
+    return {
+        width, height, blockSize, startX, startY,
+        endX: startX + blockSize * boardWidth,
+        endY: startY + blockSize * boardHeight,
+        buttonX: Math.floor((width - buttonW) / 2),
+        buttonY: blockSize * 2,
+        buttonW,
+        buttonH: Math.floor(blockSize * 1.5),
+    };
+}
+const contains = (r, p) => p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+/** 그 점에 있는 판의 칸. 판 밖이면 null. */
+function cellAt(l, p) {
+    if (p.x < l.startX || p.x >= l.endX || p.y < l.startY || p.y >= l.endY)
+        return null;
+    return { x: Math.floor((p.x - l.startX) / l.blockSize), y: Math.floor((p.y - l.startY) / l.blockSize) };
+}
+/** 그 상태의 화면에 있는 단추들. */
+function buttonsFor(state, l, canChallenge) {
+    const bs = l.blockSize;
+    const big = (id, row, command) => ({ id, command, x: l.buttonX, y: l.buttonY + bs * row, w: l.buttonW, h: l.buttonH });
+    const challenge = (row) => (canChallenge ? [big('challenge', row, { type: 'CHALLENGE' })] : []);
+    switch (state) {
+        case GameStateType.PLAY: {
+            const y = l.endY + Math.floor(bs * 0.2);
+            const mute = bs * 0.7;
+            return [
+                { id: 'mute', command: { type: 'MUTE_TOGGLE' }, x: l.endX - bs * 5, y: y + (bs - mute) / 2, w: mute, h: mute },
+                { id: 'hint', command: { type: 'HINT' }, x: l.endX - bs * 3, y, w: bs, h: bs },
+                { id: 'pause', command: { type: 'PAUSE' }, x: l.endX - bs, y, w: bs, h: bs },
+            ];
+        }
+        case GameStateType.PAUSE:
+            return [big('resume', 1, { type: 'RESUME' }), big('newgame', 4, { type: 'NEW_GAME' }), ...challenge(7)];
+        case GameStateType.END:
+            // Anywhere on the screen continues
+            return [{ ...big('win', 5, { type: 'WIN_CONTINUE' }), hit: { x: 0, y: 0, w: l.width, h: l.height } }];
+        case GameStateType.GAMEOVER:
+            return [big('tryagain', 4, { type: 'TRY_AGAIN' }), big('newgame', 6, { type: 'NEW_GAME' }), ...challenge(8)];
+        default:
+            return [big('start', 2, { type: 'PLAY' })];
+    }
+}
+//# sourceMappingURL=Layout.js.map
+  try { exports.computeLayout = computeLayout; } catch(e) {}
+  try { exports.contains = contains; } catch(e) {}
+  try { exports.cellAt = cellAt; } catch(e) {}
+  try { exports.buttonsFor = buttonsFor; } catch(e) {}
+};
+
+// --- input/devices/pointer.js ---
+__modules['input/devices/pointer'] = function(exports) {
+class PointerDevice {
+    constructor(display) {
+        this.display = display;
+    }
+    bind(sink) {
+        const el = this.display.surface;
+        let held = null;
+        el.addEventListener('pointerdown', (e) => {
+            if (held !== null || e.button !== 0)
+                return;
+            held = e.pointerId;
+            try {
+                el.setPointerCapture(e.pointerId);
+            }
+            catch { /* the pointer is already gone */ }
+            sink.emit({ t: 'down', ...this.display.toLocal(e.clientX, e.clientY) });
+        });
+        el.addEventListener('pointerup', (e) => {
+            if (held !== e.pointerId)
+                return;
+            held = null;
+            sink.emit({ t: 'up', ...this.display.toLocal(e.clientX, e.clientY) });
+        });
+        el.addEventListener('pointercancel', (e) => {
+            if (held !== e.pointerId)
+                return;
+            held = null;
+            sink.emit({ t: 'cancel' });
+        });
+        el.addEventListener('contextmenu', (e) => e.preventDefault());
+        // iOS: no double-tap zoom or scrolling
+        el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+        el.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
+    }
+}
+//# sourceMappingURL=pointer.js.map
+  try { exports.PointerDevice = PointerDevice; } catch(e) {}
 };
 
 // --- storage/GameStorage.js ---
@@ -989,12 +1545,6 @@ class SaveKeeper {
   try { exports.isObject = isObject; } catch(e) {}
   try { exports.isPlayableSave = isPlayableSave; } catch(e) {}
   try { exports.SaveKeeper = SaveKeeper; } catch(e) {}
-};
-
-// --- storage/index.js ---
-__modules['storage/index'] = function(exports) {
-exports.GameStorage = __require('storage/GameStorage').GameStorage;
-//# sourceMappingURL=index.js.map
 };
 
 // --- ui/AssetGenerator.js ---
@@ -1356,35 +1906,24 @@ AssetGenerator.BUTTON_FILE_MAP = {
 __modules['ui/Renderer'] = function(exports) {
 var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
 var BoardProfile = __require('game/BoardProfile').BoardProfile;
+var computeLayout = __require('ui/Layout').computeLayout;
 class Renderer {
-    constructor(canvas, assets) {
-        this.width = 0;
-        this.height = 0;
-        this.canvas = canvas;
-        this.ctx = canvas.getContext('2d');
+    constructor(display, assets) {
+        this.ctx = display.ctx;
         this.assets = assets ?? new AssetGenerator(50);
-        this.resize();
+        this.layout = computeLayout(display.width, display.height);
+        this.assets.updateSize(this.layout.blockSize);
     }
     setAssets(assets) {
         this.assets = assets;
-        this.assets.updateSize(BoardProfile.blockSize);
+        this.assets.updateSize(this.layout.blockSize);
     }
-    resize() {
-        const dpr = window.devicePixelRatio || 1;
-        const w = window.innerWidth;
-        const h = window.innerHeight;
-        this.canvas.style.width = w + 'px';
-        this.canvas.style.height = h + 'px';
-        this.canvas.width = w * dpr;
-        this.canvas.height = h * dpr;
-        this.ctx.scale(dpr, dpr);
-        this.ctx.imageSmoothingEnabled = true;
-        this.ctx.imageSmoothingQuality = 'high';
-        this.width = w;
-        this.height = h;
-        BoardProfile.setScreenSize(w, h);
-        this.assets.updateSize(BoardProfile.blockSize);
+    setLayout(layout) {
+        this.layout = layout;
+        this.assets.updateSize(layout.blockSize);
     }
+    get width() { return this.layout.width; }
+    get height() { return this.layout.height; }
     render(renderState) {
         const ctx = this.ctx;
         // Clear
@@ -1406,15 +1945,12 @@ class Renderer {
             case 5: // GAMEOVER
                 this.drawGameoverScreen(renderState);
                 break;
-            default: // NONE or CONFIG
-                this.drawMenuScreen(renderState);
-                break;
         }
     }
     drawBoard(renderState) {
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { startX, startY } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { startX, startY } = this.layout;
         const { board, boardWidth, boardHeight } = renderState;
         // Draw empty grid background
         for (let i = 0; i < boardHeight; i++) {
@@ -1487,8 +2023,8 @@ class Renderer {
     }
     drawTimerBar(renderState) {
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { startX, startY, endX } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { startX, startY, endX } = this.layout;
         const barY = startY - bs;
         const barW = endX - startX;
         const barH = bs - 10;
@@ -1535,8 +2071,8 @@ class Renderer {
     }
     drawScore(renderState) {
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { endX } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { endX } = this.layout;
         const numH = Math.floor(bs * 0.4);
         // Score at top right (above timer bar)
         ctx.fillStyle = '#AAA';
@@ -1547,8 +2083,8 @@ class Renderer {
     }
     drawStageAndButtons(renderState) {
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { startX, endX, endY } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { startX, endX, endY } = this.layout;
         const infoY = endY + Math.floor(bs * 0.2);
         const numH = Math.floor(bs * 0.5);
         // Stage number
@@ -1557,27 +2093,20 @@ class Renderer {
         ctx.textAlign = 'left';
         ctx.textBaseline = 'top';
         ctx.fillText(`STAGE ${String(renderState.stage).padStart(4, '0')}`, startX, infoY);
-        // Pause button
-        const pauseBtn = this.assets.getButtonImage('pause');
-        if (pauseBtn) {
-            ctx.drawImage(pauseBtn, endX - bs, infoY, bs, bs);
+        for (const b of renderState.buttons) {
+            if (b.id === 'mute') {
+                this.drawMuteIcon(b.x, b.y, b.w, renderState.muted);
+                continue;
+            }
+            this.drawButton(b);
+            if (b.id === 'hint') {
+                ctx.fillStyle = '#FFF';
+                ctx.font = `bold ${Math.floor(bs * 0.4)}px monospace`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(String(renderState.hintCount), b.x + bs + bs * 0.4, b.y + bs / 2);
+            }
         }
-        // Hint button + count
-        const hintBtn = this.assets.getButtonImage('hint');
-        if (hintBtn) {
-            const hintX = endX - bs * 3;
-            ctx.drawImage(hintBtn, hintX, infoY, bs, bs);
-            ctx.fillStyle = '#FFF';
-            ctx.font = `bold ${Math.floor(bs * 0.4)}px monospace`;
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(String(renderState.hintCount), hintX + bs + bs * 0.4, infoY + bs / 2);
-        }
-        // Mute button (left of hint)
-        const muteX = endX - bs * 5;
-        const muteSize = bs * 0.7;
-        const muteY = infoY + (bs - muteSize) / 2;
-        this.drawMuteIcon(muteX, muteY, muteSize, renderState.muted);
         // High score at bottom
         ctx.fillStyle = '#888';
         ctx.font = `${Math.floor(bs * 0.35)}px monospace`;
@@ -1590,8 +2119,8 @@ class Renderer {
         if (!anim)
             return;
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { startX, startY } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { startX, startY } = this.layout;
         const { clickX, clickY, matchedBlocks, progress } = anim;
         const cx = startX + clickX * bs + bs / 2;
         const cy = startY + clickY * bs + bs / 2;
@@ -1758,54 +2287,41 @@ class Renderer {
         this.drawBoard(rs);
         this.drawOverlay();
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { buttonX, buttonY, buttonW, buttonH } = this.layout;
         // Stage display
         ctx.fillStyle = '#FFD700';
         ctx.font = `bold ${bs}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(`STAGE ${rs.stage}`, this.width / 2, buttonY + bs);
-        // Start button
-        const startBtn = this.assets.getButtonImage('start');
-        if (startBtn) {
-            ctx.drawImage(startBtn, buttonX, buttonY + bs * 2, buttonW, buttonH);
-        }
+        rs.buttons.forEach(b => this.drawButton(b));
     }
     drawPauseScreen(rs) {
         this.drawOverlay();
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { buttonX, buttonY, buttonW, buttonH } = this.layout;
         // Title
         ctx.fillStyle = '#FFF';
         ctx.font = `bold ${bs}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('PAUSED', this.width / 2, buttonY);
-        // Resume button
-        const resumeBtn = this.assets.getButtonImage('resume');
-        if (resumeBtn) {
-            ctx.drawImage(resumeBtn, buttonX, buttonY + bs, buttonW, buttonH);
-        }
-        // New Game button
-        const newGameBtn = this.assets.getButtonImage('newgame');
-        if (newGameBtn) {
-            ctx.drawImage(newGameBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-        }
+        rs.buttons.forEach(b => this.drawButton(b));
         // Version
         ctx.fillStyle = '#666';
         ctx.font = `${Math.floor(bs * 0.3)}px monospace`;
         ctx.textAlign = 'right';
         ctx.textBaseline = 'bottom';
-        ctx.fillText(`v${BoardProfile.versionName}`, BoardProfile.endX, BoardProfile.endY + bs);
+        ctx.fillText(`v${BoardProfile.versionName}`, this.layout.endX, this.layout.endY + bs);
     }
     drawEndScreen(rs) {
         this.drawBoard(rs);
         this.drawOverlay();
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { buttonX, buttonY, buttonW, buttonH } = this.layout;
         // Win text
         ctx.fillStyle = '#FFD700';
         ctx.font = `bold ${bs * 1.5}px sans-serif`;
@@ -1816,17 +2332,13 @@ class Renderer {
         ctx.fillStyle = '#FFF';
         ctx.font = `bold ${bs * 0.6}px sans-serif`;
         ctx.fillText(`Score: ${rs.score}`, this.width / 2, buttonY + bs * 4);
-        // Continue button (click anywhere)
-        const winBtn = this.assets.getButtonImage('win');
-        if (winBtn) {
-            ctx.drawImage(winBtn, buttonX, buttonY + bs * 5, buttonW, buttonH);
-        }
+        rs.buttons.forEach(b => this.drawButton(b));
     }
     drawGameoverScreen(rs) {
         this.drawOverlay();
         const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
+        const bs = this.layout.blockSize;
+        const { buttonX, buttonY, buttonW, buttonH } = this.layout;
         // Game Over
         const goBtn = this.assets.getButtonImage('gameover');
         if (goBtn) {
@@ -1838,42 +2350,12 @@ class Renderer {
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(`Score: ${rs.score}`, this.width / 2, buttonY + bs * 2.5);
-        // Try Again button
-        const tryBtn = this.assets.getButtonImage('tryagain');
-        if (tryBtn) {
-            ctx.drawImage(tryBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-        }
-        // New Game button
-        const newBtn = this.assets.getButtonImage('newgame');
-        if (newBtn) {
-            ctx.drawImage(newBtn, buttonX, buttonY + bs * 6, buttonW, buttonH);
-        }
+        rs.buttons.forEach(b => this.drawButton(b));
     }
-    drawMenuScreen(rs) {
-        const ctx = this.ctx;
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Title
-        ctx.fillStyle = '#FFD700';
-        ctx.font = `bold ${bs * 1.2}px sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('Image Match', this.width / 2, bs * 2);
-        // Challenge button
-        const challengeBtn = this.assets.getButtonImage('challenge');
-        if (challengeBtn) {
-            ctx.drawImage(challengeBtn, buttonX, buttonY + bs, buttonW, buttonH);
-        }
-        // New Game button
-        const newBtn = this.assets.getButtonImage('newgame');
-        if (newBtn) {
-            ctx.drawImage(newBtn, buttonX, buttonY + bs * 4, buttonW, buttonH);
-        }
-        // Resume button
-        const resumeBtn = this.assets.getButtonImage('resume');
-        if (resumeBtn) {
-            ctx.drawImage(resumeBtn, buttonX, buttonY + bs * 7, buttonW, buttonH);
-        }
+    drawButton(b) {
+        const img = this.assets.getButtonImage(b.id);
+        if (img)
+            this.ctx.drawImage(img, b.x, b.y, b.w, b.h);
     }
     drawMuteIcon(x, y, size, muted) {
         const ctx = this.ctx;
@@ -1897,553 +2379,9 @@ class Renderer {
         this.ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
         this.ctx.fillRect(0, 0, this.width, this.height);
     }
-    adjustBrightness(hex, amount) {
-        const num = parseInt(hex.replace('#', ''), 16);
-        const r = Math.min(255, Math.max(0, (num >> 16) + amount));
-        const g = Math.min(255, Math.max(0, ((num >> 8) & 0x00FF) + amount));
-        const b = Math.min(255, Math.max(0, (num & 0x0000FF) + amount));
-        return `#${(r << 16 | g << 8 | b).toString(16).padStart(6, '0')}`;
-    }
-    getWidth() { return this.width; }
-    getHeight() { return this.height; }
 }
 //# sourceMappingURL=Renderer.js.map
   try { exports.Renderer = Renderer; } catch(e) {}
-};
-
-// --- ui/InputHandler.js ---
-__modules['ui/InputHandler'] = function(exports) {
-var BoardProfile = __require('game/BoardProfile').BoardProfile;
-class InputHandler {
-    constructor(canvas, callback) {
-        this.currentState = 0;
-        this.blocked = false;
-        this.canvas = canvas;
-        this.commandCallback = callback;
-        this.setupListeners();
-    }
-    setCurrentState(state) {
-        this.currentState = state;
-    }
-    setBlocked(blocked) {
-        this.blocked = blocked;
-    }
-    setupListeners() {
-        // Prevent double-tap zoom and scrolling
-        this.canvas.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
-        this.canvas.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
-        this.canvas.addEventListener('touchend', (e) => {
-            e.preventDefault();
-            if (e.changedTouches.length > 0) {
-                const touch = e.changedTouches[0];
-                const rect = this.canvas.getBoundingClientRect();
-                const x = touch.clientX - rect.left;
-                const y = touch.clientY - rect.top;
-                this.handleClick(x, y);
-            }
-        }, { passive: false });
-        this.canvas.addEventListener('click', (e) => {
-            const rect = this.canvas.getBoundingClientRect();
-            const x = e.clientX - rect.left;
-            const y = e.clientY - rect.top;
-            this.handleClick(x, y);
-        });
-    }
-    handleClick(x, y) {
-        if (this.blocked)
-            return;
-        switch (this.currentState) {
-            case 1: // IDLE
-                this.handleIdleClick(x, y);
-                break;
-            case 2: // PLAY
-                this.handlePlayClick(x, y);
-                break;
-            case 3: // PAUSE
-                this.handlePauseClick(x, y);
-                break;
-            case 4: // END
-                this.handleEndClick(x, y);
-                break;
-            case 5: // GAMEOVER
-                this.handleGameoverClick(x, y);
-                break;
-            default: // MENU
-                this.handleMenuClick(x, y);
-                break;
-        }
-    }
-    handlePlayClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { startX, startY, endX, endY } = BoardProfile;
-        // Check board area
-        if (x >= startX && x < endX && y >= startY && y < endY) {
-            const bx = Math.floor((x - startX) / bs);
-            const by = Math.floor((y - startY) / bs);
-            if (bx >= 0 && bx < BoardProfile.boardWidth && by >= 0 && by < BoardProfile.boardHeight) {
-                this.commandCallback({ type: 'REMOVE', x: bx, y: by });
-                return;
-            }
-        }
-        // Check pause button (bottom right)
-        const infoY = endY + Math.floor(bs * 0.2);
-        if (x >= endX - bs && x <= endX && y >= infoY && y <= infoY + bs) {
-            this.commandCallback({ type: 'PAUSE' });
-            return;
-        }
-        // Check hint button (left of pause)
-        const hintX = endX - bs * 3;
-        if (x >= hintX && x <= hintX + bs && y >= infoY && y <= infoY + bs) {
-            this.commandCallback({ type: 'HINT' });
-            return;
-        }
-        // Check mute button (left of hint)
-        const muteX = endX - bs * 5;
-        const muteSize = bs * 0.7;
-        const muteY = infoY + (bs - muteSize) / 2;
-        if (x >= muteX && x <= muteX + muteSize && y >= muteY && y <= muteY + muteSize) {
-            this.commandCallback({ type: 'MUTE_TOGGLE' });
-            return;
-        }
-    }
-    handleIdleClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Start button
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 2, buttonW, buttonH)) {
-            this.commandCallback({ type: 'PLAY' });
-        }
-    }
-    handlePauseClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Resume
-        if (this.isInRect(x, y, buttonX, buttonY + bs, buttonW, buttonH)) {
-            this.commandCallback({ type: 'RESUME' });
-            return;
-        }
-        // New Game
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 4, buttonW, buttonH)) {
-            this.commandCallback({ type: 'NEW_GAME' });
-        }
-    }
-    handleEndClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Continue (win button or whole screen)
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 5, buttonW, buttonH)) {
-            this.commandCallback({ type: 'WIN_CONTINUE' });
-            return;
-        }
-        // Click anywhere to continue
-        this.commandCallback({ type: 'WIN_CONTINUE' });
-    }
-    handleGameoverClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Try Again
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 4, buttonW, buttonH)) {
-            this.commandCallback({ type: 'TRY_AGAIN' });
-            return;
-        }
-        // New Game
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 6, buttonW, buttonH)) {
-            this.commandCallback({ type: 'NEW_GAME' });
-        }
-    }
-    handleMenuClick(x, y) {
-        const bs = BoardProfile.blockSize;
-        const { buttonX, buttonY, buttonW, buttonH } = BoardProfile;
-        // Challenge
-        if (this.isInRect(x, y, buttonX, buttonY + bs, buttonW, buttonH)) {
-            this.commandCallback({ type: 'CHALLENGE' });
-            return;
-        }
-        // New Game
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 4, buttonW, buttonH)) {
-            this.commandCallback({ type: 'NEW_GAME' });
-            return;
-        }
-        // Resume saved
-        if (this.isInRect(x, y, buttonX, buttonY + bs * 7, buttonW, buttonH)) {
-            this.commandCallback({ type: 'RESUME_SAVED' });
-        }
-    }
-    isInRect(px, py, rx, ry, rw, rh) {
-        return px >= rx && px <= rx + rw && py >= ry && py <= ry + rh;
-    }
-}
-//# sourceMappingURL=InputHandler.js.map
-  try { exports.InputHandler = InputHandler; } catch(e) {}
-};
-
-// --- ui/index.js ---
-__modules['ui/index'] = function(exports) {
-exports.Renderer = __require('ui/Renderer').Renderer;
-exports.InputHandler = __require('ui/InputHandler').InputHandler;
-exports.AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
-//# sourceMappingURL=index.js.map
-};
-
-// --- audio/SoundManager.js ---
-__modules['audio/SoundManager'] = function(exports) {
-class SoundManager {
-    constructor() {
-        this.ctx = null;
-        this._muted = false;
-        const saved = localStorage.getItem('imagematch_muted');
-        if (saved === 'true')
-            this._muted = true;
-    }
-    get muted() {
-        return this._muted;
-    }
-    toggleMute() {
-        this._muted = !this._muted;
-        localStorage.setItem('imagematch_muted', String(this._muted));
-    }
-    getCtx() {
-        if (this._muted)
-            return null;
-        if (!this.ctx) {
-            try {
-                this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-            }
-            catch {
-                return null;
-            }
-        }
-        if (this.ctx.state === 'suspended') {
-            this.ctx.resume();
-        }
-        return this.ctx;
-    }
-    playTone(freq, duration, type = 'sine', volume = 0.15, delay = 0) {
-        const ctx = this.getCtx();
-        if (!ctx)
-            return;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = type;
-        osc.frequency.value = freq;
-        gain.gain.setValueAtTime(volume, ctx.currentTime + delay);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start(ctx.currentTime + delay);
-        osc.stop(ctx.currentTime + delay + duration);
-    }
-    /** Two ascending tones - match found */
-    playMatch() {
-        this.playTone(523, 0.12, 'sine', 0.15, 0);
-        this.playTone(659, 0.15, 'sine', 0.15, 0.08);
-    }
-    /** Short low bump - no match / invalid click */
-    playFail() {
-        this.playTone(180, 0.15, 'triangle', 0.12);
-    }
-    /** Quick click sound */
-    playClick() {
-        this.playTone(800, 0.04, 'sine', 0.08);
-    }
-    /** Ascending arpeggio - stage clear */
-    playWin() {
-        this.playTone(523, 0.15, 'sine', 0.15, 0);
-        this.playTone(659, 0.15, 'sine', 0.15, 0.12);
-        this.playTone(784, 0.15, 'sine', 0.15, 0.24);
-        this.playTone(1047, 0.3, 'sine', 0.18, 0.36);
-    }
-    /** Descending tones - game over */
-    playGameOver() {
-        this.playTone(440, 0.25, 'sine', 0.12, 0);
-        this.playTone(370, 0.25, 'sine', 0.12, 0.2);
-        this.playTone(330, 0.25, 'sine', 0.12, 0.4);
-        this.playTone(262, 0.5, 'triangle', 0.1, 0.6);
-    }
-    /** Short urgent beep - timer warning */
-    playTimerWarning() {
-        this.playTone(880, 0.08, 'square', 0.06);
-    }
-    /** Sparkle shimmer - hint used */
-    playHint() {
-        this.playTone(1200, 0.08, 'sine', 0.08, 0);
-        this.playTone(1600, 0.08, 'sine', 0.06, 0.06);
-        this.playTone(2000, 0.1, 'sine', 0.04, 0.12);
-    }
-}
-//# sourceMappingURL=SoundManager.js.map
-  try { exports.SoundManager = SoundManager; } catch(e) {}
-};
-
-// --- App.js ---
-__modules['App'] = function(exports) {
-var Mahjong = __require('game/Mahjong').Mahjong;
-var BoardProfile = __require('game/BoardProfile').BoardProfile;
-var Renderer = __require('ui/Renderer').Renderer;
-var AssetGenerator = __require('ui/AssetGenerator').AssetGenerator;
-var InputHandler = __require('ui/InputHandler').InputHandler;
-var GameStorage = __require('storage/GameStorage').GameStorage;
-var SaveKeeper = __require('storage/SaveKeeper').SaveKeeper;
-var SoundManager = __require('audio/SoundManager').SoundManager;
-class App {
-    constructor(canvas) {
-        this.timerInterval = null;
-        this.animationFrameId = null;
-        this.animating = false;
-        this.matchAnimation = null;
-        this.matchAnimRafId = null;
-        this.canvas = canvas;
-        this.game = new Mahjong();
-        this.renderer = new Renderer(canvas);
-        this.saves = new SaveKeeper(new GameStorage());
-        this.sound = new SoundManager();
-        this.inputHandler = new InputHandler(canvas, (cmd) => this.handleCommand(cmd));
-        this.inputHandler.setBlocked(true); // until the saved game is restored
-        window.addEventListener('resize', () => {
-            this.renderer.resize();
-            this.render();
-        });
-        // Auto-save on visibility change (tab switch, app background)
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) {
-                if (this.game.isPlayState()) {
-                    this.game.pause();
-                    this.render();
-                }
-                this.saveGame();
-            }
-        });
-        // Auto-save on pagehide (more reliable on mobile than beforeunload)
-        window.addEventListener('pagehide', () => {
-            this.saveGame();
-        });
-        // Auto-save on beforeunload (desktop fallback)
-        window.addEventListener('beforeunload', () => {
-            this.saveGame();
-        });
-        this.init();
-    }
-    async init() {
-        // Load image assets and recreate renderer with them
-        try {
-            const assets = new AssetGenerator(50);
-            await assets.loadImages();
-            this.renderer = new Renderer(this.canvas, assets);
-        }
-        catch {
-            // Keep the default renderer with fallback assets
-        }
-        await this.loadGame();
-        this.inputHandler.setBlocked(false);
-    }
-    handleCommand(cmd) {
-        switch (cmd.type) {
-            case 'PLAY':
-                this.sound.playClick();
-                this.game.play();
-                this.startTimer();
-                this.saveGame();
-                break;
-            case 'PAUSE':
-                this.sound.playClick();
-                this.game.pause();
-                this.stopTimer();
-                this.saveGame();
-                break;
-            case 'RESUME':
-                this.sound.playClick();
-                this.game.play();
-                this.startTimer();
-                break;
-            case 'REMOVE':
-                if (this.game.isPlayState()) {
-                    const previewBlocks = this.game.previewRemovableBlocks(cmd.x, cmd.y);
-                    if (previewBlocks.length > 0) {
-                        this.sound.playMatch();
-                        const blocks = previewBlocks.map(b => ({ x: b.x, y: b.y, type: b.type }));
-                        this.game.removeBlock(cmd.x, cmd.y);
-                        this.startMatchAnimation(cmd.x, cmd.y, blocks);
-                        return; // Animation handles render and win check
-                    }
-                    else {
-                        this.sound.playFail();
-                        this.game.removeBlock(cmd.x, cmd.y);
-                    }
-                }
-                break;
-            case 'HINT':
-                this.sound.playHint();
-                this.game.updateHint();
-                break;
-            case 'NEW_GAME':
-                this.sound.playClick();
-                this.stopTimer();
-                this.game.newGame();
-                this.saveGame();
-                break;
-            case 'TRY_AGAIN':
-                this.sound.playClick();
-                this.stopTimer();
-                this.game.tryAgain();
-                this.saveGame();
-                break;
-            case 'WIN_CONTINUE':
-                this.sound.playClick();
-                this.game.idle();
-                this.saveGame();
-                break;
-            case 'CHALLENGE':
-                this.sound.playClick();
-                this.stopTimer();
-                this.game.challengeNextStage();
-                this.saveGame();
-                break;
-            case 'RESUME_SAVED':
-                this.sound.playClick();
-                this.loadGame();
-                return;
-            case 'MUTE_TOGGLE':
-                this.sound.toggleMute();
-                break;
-        }
-        this.inputHandler.setCurrentState(this.game.getState());
-        this.render();
-    }
-    startTimer() {
-        this.stopTimer();
-        this.timerInterval = window.setInterval(() => {
-            if (this.animating)
-                return; // Skip tick during animation
-            if (this.game.isPlayState()) {
-                const alive = this.game.tick();
-                if (!alive) {
-                    this.sound.playGameOver();
-                    this.game.gameoverState();
-                    this.stopTimer();
-                    this.saveGame();
-                }
-                else {
-                    const time = this.game.getTime();
-                    if (time > 0 && time <= 5) {
-                        this.sound.playTimerWarning();
-                    }
-                }
-                this.render();
-            }
-        }, 1000);
-    }
-    stopTimer() {
-        if (this.timerInterval !== null) {
-            clearInterval(this.timerInterval);
-            this.timerInterval = null;
-        }
-    }
-    render() {
-        if (this.animationFrameId !== null) {
-            cancelAnimationFrame(this.animationFrameId);
-        }
-        this.animationFrameId = requestAnimationFrame(() => {
-            const board = this.game.getBoard();
-            const hintBlock = board.getHint();
-            const hintBlocks = board.getHintBlocks();
-            const renderState = {
-                board: board.getBoard(),
-                boardWidth: BoardProfile.boardWidth,
-                boardHeight: BoardProfile.boardHeight,
-                state: this.game.getState(),
-                score: this.game.getScore(),
-                highScore: this.game.getHighScore(),
-                stage: this.game.getStage(),
-                time: this.game.getTime(),
-                maxTime: 60,
-                hintCount: this.game.getHintCount(),
-                hintBlock: hintBlock ? { x: hintBlock.x, y: hintBlock.y } : null,
-                hintBlocks: hintBlocks.map(b => ({ x: b.x, y: b.y, type: b.type })),
-                lastRemovedBlocks: [],
-                animationProgress: 1,
-                matchAnimation: this.matchAnimation,
-                muted: this.sound.muted,
-            };
-            this.renderer.render(renderState);
-            this.animationFrameId = null;
-        });
-    }
-    startMatchAnimation(clickX, clickY, blocks) {
-        this.animating = true;
-        this.inputHandler.setBlocked(true);
-        this.matchAnimation = {
-            clickX, clickY,
-            matchedBlocks: blocks,
-            progress: 0,
-        };
-        const startTime = performance.now();
-        const duration = 450; // ms
-        const animate = (now) => {
-            const elapsed = now - startTime;
-            const progress = Math.min(1.0, elapsed / duration);
-            this.matchAnimation = { ...this.matchAnimation, progress };
-            this.render();
-            if (progress < 1.0) {
-                this.matchAnimRafId = requestAnimationFrame(animate);
-            }
-            else {
-                this.animating = false;
-                this.inputHandler.setBlocked(false);
-                this.matchAnimation = null;
-                this.matchAnimRafId = null;
-                // Check win condition after animation
-                if (this.game.isFinishGame()) {
-                    this.sound.playWin();
-                    this.game.winState();
-                    this.stopTimer();
-                    this.saveGame();
-                    this.inputHandler.setCurrentState(this.game.getState());
-                }
-                this.render();
-            }
-        };
-        this.matchAnimRafId = requestAnimationFrame(animate);
-    }
-    async saveGame() {
-        try {
-            await this.saves.save(this.game.toJSON());
-        }
-        catch (e) {
-            console.error('Failed to save game:', e);
-        }
-    }
-    async loadGame() {
-        const result = await this.saves.restore((data) => {
-            const game = new Mahjong();
-            game.fromJSON(data); // on a throw the current game stays untouched
-            this.game = game;
-        });
-        if (result === 'unreadable' || result === 'unavailable') {
-            console.error('Failed to load game:', result);
-        }
-        if (this.game.isPlayState()) {
-            this.startTimer();
-        }
-        this.inputHandler.setCurrentState(this.game.getState());
-        this.render();
-    }
-}
-//# sourceMappingURL=App.js.map
-  try { exports.App = App; } catch(e) {}
-};
-
-// --- main.js ---
-__modules['main'] = function(exports) {
-var App = __require('App').App;
-window.addEventListener('DOMContentLoaded', () => {
-    const canvas = document.getElementById('gameCanvas');
-    if (!canvas) {
-        console.error('Canvas element not found');
-        return;
-    }
-    new App(canvas);
-});
-//# sourceMappingURL=main.js.map
 };
 
 __require('main');

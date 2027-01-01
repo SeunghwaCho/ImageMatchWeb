@@ -26,11 +26,12 @@ npx serve .
 ## 릴리스 (배포용 빌드)
 
 ```bash
-# release/ 폴더 생성 (빌드 + 필요한 파일만 복사)
-./release.sh
+# build/ 폴더 생성 (빌드 + 필요한 파일만 복사)
+./build.sh
 ```
 
-`release/` 폴더를 그대로 웹 서버에 업로드하면 게임을 플레이할 수 있습니다.
+`build/` 폴더를 그대로 웹 서버에 올리면 게임을 플레이할 수 있습니다.
+기록은 브라우저의 IndexedDB 에 주소별로 남으므로, 같은 주소에 올려야 기존 사용자의 기록이 이어집니다.
 
 ## 개발
 
@@ -46,22 +47,28 @@ npm run test:watch
 
 ```
 src/
-├── game/           # 게임 코어 로직
-│   ├── Block.ts        # 블록 데이터
-│   ├── Board.ts        # 보드 (8x12) 및 매칭 알고리즘
-│   ├── BoardProfile.ts # 화면/레이아웃 상수
-│   ├── GameInfo.ts     # 점수/스테이지/힌트/시간
-│   ├── GameState.ts    # 상태 머신
-│   └── Mahjong.ts      # 메인 게임 컨트롤러
-├── ui/             # 렌더링 및 입력
-│   ├── AssetGenerator.ts  # PNG 이미지 로딩 + 프로시저럴 폴백
-│   ├── Renderer.ts        # Canvas 렌더러
-│   └── InputHandler.ts    # 터치/마우스 입력
-├── storage/        # 데이터 저장
-│   └── GameStorage.ts     # IndexedDB 저장/불러오기
-├── __tests__/      # 테스트 (78개)
-├── App.ts          # 앱 통합
-└── main.ts         # 엔트리 포인트
+├── game/               # 규칙과 진행. 화면, 소리, 저장, 입력을 모른다
+│   ├── GameSession.ts      # 행동(GameAction) → 일어난 일(GameEvent)
+│   ├── Mahjong.ts          # 상태 전환
+│   ├── Board.ts            # 판(8x12), 짝 찾기, 막힌 판 다시 놓기
+│   ├── GameInfo.ts         # 점수, 스테이지, 힌트, 시간
+│   └── BoardProfile.ts     # 타일 번호와 상수
+├── input/              # 입력 장치 → 명령 → 해석
+│   ├── Command.ts          # 장치와 해석 사이의 말
+│   ├── InputRouter.ts      # 지금 화면에 맞춰 뜻을 푼다
+│   └── devices/            # 장치마다 파일 하나
+├── display/Display.ts  # 그릴 곳(캔버스, 크기, 화소 배율)
+├── ui/
+│   ├── Layout.ts           # 판과 단추의 자리. 그리기와 누르기가 함께 쓴다
+│   ├── Renderer.ts         # 그리기
+│   └── AssetGenerator.ts   # 그림 불러오기(없으면 대신 그린다)
+├── storage/
+│   ├── GameStorage.ts      # IndexedDB
+│   └── SaveKeeper.ts       # 기록 지키기
+├── audio/SoundManager.ts
+├── app/                # 시계와 연출의 시간
+├── App.ts              # 조립
+└── __tests__/
 ```
 
 ## 특징
@@ -70,10 +77,10 @@ src/
 - **TypeScript**: strict 모드 전체 적용
 - **반응형**: Galaxy Z Fold 7 펼친 화면 포함 모든 화면에서 스크롤 없이 동작
 - **이어하기**: IndexedDB로 게임 상태 자동 저장, 탭 전환/브라우저 종료 후 이어하기 가능
-- **TDD**: 78개 단위 테스트 (Jest)
+- **테스트**: Jest 단위 테스트. 1.0.0 저장 견본이 계속 열리는지도 확인
 - **원본 이미지**: Android 앱의 실제 PNG 이미지 사용 (프로시저럴 폴백 지원)
 - **무지개 타이머**: 7색 무지개 그라데이션 시간 게이지
-- **매칭 애니메이션**: 클릭 위치 표시 → 경로 라인 → 블록 사라짐 (700ms, 타이머 정지 + 입력 차단)
+- **매칭 애니메이션**: 클릭 위치 표시 → 경로 라인 → 블록 사라짐 (450ms, 타이머 정지 + 입력 차단)
 
 ## Android 원본 대비 개선 사항
 
@@ -93,5 +100,5 @@ src/
 
 ## 원본
 
-- Android 앱: [imagematch/](imagematch/) 디렉토리 참조
+- Android 앱을 옮긴 것이다(원본 코드는 git 이력에 있다)
 - 설계 문서: [doc/](doc/) 디렉토리 참조
