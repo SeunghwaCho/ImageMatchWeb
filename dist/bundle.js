@@ -187,6 +187,9 @@ class App {
         // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
         if (this.session.state === GameStateType.END)
             this.recordWin();
+        // 켜면 언제나 첫 화면이다. 하던 판은 거기서 이어 한다
+        this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+        this.toFirst();
         this.ready = true;
         this.render();
     }
@@ -360,10 +363,13 @@ class App {
         this.daily = { day, session: new GameSession(() => new Mahjong(undefined, undefined, undefined, undefined, undefined, () => dailyLevel(day))) };
         this.enter(this.session.state);
     }
-    /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
     goHome() {
         this.sound.play('pause');
         this.asking = this.askedInPlay = false;
+        this.toFirst();
+    }
+    /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
+    toFirst() {
         if (this.daily) {
             this.daily = null;
             this.enter(this.session.state);
@@ -577,11 +583,8 @@ class App {
             this.frameId = null;
             const now = performance.now();
             const opening = this.opening?.look(now, this.renderer.logoSettled, this.ready) ?? null;
-            if (this.opening && !opening) {
+            if (!opening)
                 this.opening = null;
-                if (this.session.state === GameStateType.PLAY)
-                    this.timer.start();
-            }
             this.display.surround(surroundOf(opening));
             const moving = this.fx.update(now);
             const game = this.session.model;
@@ -972,6 +975,8 @@ class CharacterScreen {
 __modules['ui/paint'] = function(exports) {
 // 마작 탁자의 모양: 천, 패, 단추. 판과 메뉴와 도움말이 같은 것을 쓴다.
 // build.js 는 한 줄에 선언한 이름 가운데 첫째만 내보낸다: 한 줄에 하나씩 적는다.
+/** 켤 때의 로고 화면의 바탕. */
+const NIGHT = '#000000';
 const FELT_DEEP = '#0d352c';
 const FELT = '#227561';
 const CELL = '#134a3d';
@@ -1147,6 +1152,7 @@ function paintIcon(ctx, icon, x, y, s) {
     ctx.restore();
 }
 //# sourceMappingURL=paint.js.map
+  try { exports.NIGHT = NIGHT; } catch(e) {}
   try { exports.FELT_DEEP = FELT_DEEP; } catch(e) {}
   try { exports.FELT = FELT; } catch(e) {}
   try { exports.CELL = CELL; } catch(e) {}
@@ -1536,7 +1542,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.2.2',
+    versionName: '1.2.3',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
@@ -4380,20 +4386,20 @@ AssetGenerator.SYMBOLS = [
 
 // --- ui/Opening.js ---
 __modules['ui/Opening'] = function(exports) {
-var FELT = __require('ui/paint').FELT;
 var FELT_DEEP = __require('ui/paint').FELT_DEEP;
-/** 로고가 나온 뒤 적어도 이만큼 머문다. */
-const STAY_MS = 2400;
-/** 뒤의 패가 다 놓이는 데 걸리는 시간. 그림을 다 읽은 때부터 센다. */
-const RISE_MS = 1700;
+var NIGHT = __require('ui/paint').NIGHT;
+/** 로고만 보이는 시간. 그림을 다 읽지 못했으면 더 길어진다. */
+const ALONE_MS = 700;
+/** 뒤의 패가 다 놓이는 데 걸리는 시간. */
+const RISE_MS = 1500;
 /** 그 가운데 패 하나가 놓이는 시간. */
 const POP_MS = 250;
+/** 꽉 찬 뒤에 바탕이 녹색이 되는 시간. */
+const GREEN_MS = 1000;
 /** 다음 화면으로 넘어가는 시간. */
 const LEAVE_MS = 450;
 /** 맨 아래의 주소와 버전 줄. */
 const FOOT = 44;
-/** 패를 놓는 자리의 몫. */
-const FILL = 2 / 3;
 const smooth = (t) => {
     const k = Math.max(0, Math.min(1, t));
     return k * k * (3 - 2 * k);
@@ -4414,21 +4420,23 @@ class Opening {
             this.ready ?? (this.ready = now);
         const { logo } = this;
         if (this.ready === null || (logo && this.came === null))
-            return { logo, rise: 0, leave: 0 };
+            return { logo, rise: 0, green: 0, leave: 0 };
         const came = this.came ?? this.ready;
-        const from = !logo ? this.ready : this.skipped === null ? Math.max(came + STAY_MS, this.ready + RISE_MS) : Math.max(this.skipped, came, this.ready);
+        const start = Math.max(came + ALONE_MS, this.ready);
+        const from = !logo ? this.ready : this.skipped === null ? start + RISE_MS + GREEN_MS : Math.max(this.skipped, came, this.ready);
         if (now >= from + LEAVE_MS)
             return null;
-        return { logo, rise: Math.max(0, Math.min(1, (now - this.ready) / RISE_MS)), leave: smooth((now - from) / LEAVE_MS) };
+        const rise = Math.max(0, Math.min(1, (now - start) / RISE_MS));
+        return { logo, rise, green: smooth((now - start - RISE_MS) / GREEN_MS), leave: smooth((now - from) / LEAVE_MS) };
     }
 }
-/** 캔버스 바깥의 색: 로고 화면의 밝은 천에서 게임의 짙은 천으로. */
-function surroundOf(look) {
-    if (!look)
-        return FELT_DEEP;
+/** 검은색에서 게임의 녹색으로 k(0 … 1)만큼 간 색. */
+function ground(k, alpha = 1) {
     const part = (color, i) => parseInt(color.slice(1 + i * 2, 3 + i * 2), 16);
-    return `rgb(${[0, 1, 2].map(i => Math.round(part(FELT, i) + (part(FELT_DEEP, i) - part(FELT, i)) * look.leave)).join(', ')})`;
+    return `rgba(${[0, 1, 2].map(i => Math.round(part(NIGHT, i) + (part(FELT_DEEP, i) - part(NIGHT, i)) * k)).join(', ')}, ${alpha})`;
 }
+/** 캔버스 바깥의 색. 걷히는 동안에도 안쪽과 같다. */
+const surroundOf = (look) => ground(look ? 1 - (1 - look.green) * (1 - look.leave) : 1);
 /** n 비트 LFSR 의 되먹임 값(n = 2 … 12). 1 에서 시작하면 1 … 2ⁿ-1 을 한 번씩만 지나 1 로 돌아온다. */
 const TAPS = [0x3, 0x6, 0xc, 0x14, 0x30, 0x60, 0xb8, 0x110, 0x240, 0x500, 0xe08];
 /** 0 … count-1 을 한 번씩만 지나는, 흩어진 순서. 언제나 같다. count 는 4095 까지. */
@@ -4454,14 +4462,15 @@ function openingLogo(width, height, ratio) {
     return { x: (width - w) / 2, y: (height - FOOT - h) / 2, w, h };
 }
 //# sourceMappingURL=Opening.js.map
-  try { exports.STAY_MS = STAY_MS; } catch(e) {}
+  try { exports.ALONE_MS = ALONE_MS; } catch(e) {}
   try { exports.RISE_MS = RISE_MS; } catch(e) {}
   try { exports.POP_MS = POP_MS; } catch(e) {}
+  try { exports.GREEN_MS = GREEN_MS; } catch(e) {}
   try { exports.LEAVE_MS = LEAVE_MS; } catch(e) {}
   try { exports.FOOT = FOOT; } catch(e) {}
-  try { exports.FILL = FILL; } catch(e) {}
   try { exports.smooth = smooth; } catch(e) {}
   try { exports.Opening = Opening; } catch(e) {}
+  try { exports.ground = ground; } catch(e) {}
   try { exports.surroundOf = surroundOf; } catch(e) {}
   try { exports.TAPS = TAPS; } catch(e) {}
   try { exports.scatter = scatter; } catch(e) {}
@@ -4483,8 +4492,8 @@ var drawEffects = __require('fx/drawEffects').drawEffects;
 var FACES = __require('help/pages').FACES;
 var pickedOne = __require('character/roster').pickedOne;
 var boardNote = __require('game/levels').boardNote;
-var FILL = __require('ui/Opening').FILL;
 var FOOT = __require('ui/Opening').FOOT;
+var ground = __require('ui/Opening').ground;
 var openingLogo = __require('ui/Opening').openingLogo;
 var popOf = __require('ui/Opening').popOf;
 var scatter = __require('ui/Opening').scatter;
@@ -4509,7 +4518,7 @@ const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff
 /** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
 const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
 /** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
-const WALLPAPER_MOST = 0.6;
+const WALLPAPER_MOST = 0.45;
 const number = (n) => n.toLocaleString('en-US');
 /** 2027-01-01 → 1월 1일 */
 const dayName = (day) => `${Number(day.slice(5, 7))}월 ${Number(day.slice(8))}일`;
@@ -4874,11 +4883,11 @@ class Renderer {
         this.ctx.drawImage(this.logo, x, y, w, h);
     }
     /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
-    drawOpening({ logo: shown, rise, leave }, rs) {
+    drawOpening({ logo: shown, rise, green, leave }, rs) {
         const { ctx, width, height, logo } = this, rest = 1 - leave;
         ctx.save();
         ctx.globalAlpha = rest;
-        ctx.fillStyle = FELT;
+        ctx.fillStyle = ground(green);
         ctx.fillRect(0, 0, width, height);
         if (!shown) {
             ctx.restore();
@@ -4888,8 +4897,8 @@ class Renderer {
             this.drawWallpaper(rise, rest * WALLPAPER_MOST);
         ctx.globalAlpha = rest;
         const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
-        mist.addColorStop(0, 'rgba(34, 117, 97, 0)');
-        mist.addColorStop(1, FELT);
+        mist.addColorStop(0, ground(green, 0));
+        mist.addColorStop(1, ground(green));
         ctx.fillStyle = mist;
         ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
         write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
@@ -4911,10 +4920,10 @@ class Renderer {
     drawWallpaper(rise, alpha) {
         const { ctx, width, height } = this;
         const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
-        const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), all = cols * rows, count = Math.round(all * FILL);
-        if (this.order.length !== all)
-            this.order = scatter(all);
-        this.order.slice(0, count).forEach((place, nth) => {
+        const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), count = cols * rows;
+        if (this.order.length !== count)
+            this.order = scatter(count);
+        this.order.forEach((place, nth) => {
             const pop = popOf(rise, nth, count);
             if (pop === 0)
                 return;

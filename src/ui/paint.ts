@@ -1,6 +1,8 @@
 // 마작 탁자의 모양: 천, 패, 단추. 판과 메뉴와 도움말이 같은 것을 쓴다.
 
 // build.js 는 한 줄에 선언한 이름 가운데 첫째만 내보낸다: 한 줄에 하나씩 적는다.
+/** 켤 때의 로고 화면의 바탕. */
+export const NIGHT = '#000000';
 export const FELT_DEEP = '#0d352c';
 export const FELT = '#227561';
 export const CELL = '#134a3d';

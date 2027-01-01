@@ -155,6 +155,9 @@ export class App {
     }
     // 마지막 짝의 연출 중에 닫혔으면 별을 아직 적지 못했다
     if (this.session.state === GameStateType.END) this.recordWin();
+    // 켜면 언제나 첫 화면이다. 하던 판은 거기서 이어 한다
+    this.handleEvents(this.session.dispatch({ type: 'PAUSE' }));
+    this.toFirst();
     this.ready = true;
     this.render();
   }
@@ -309,10 +312,14 @@ export class App {
     this.enter(this.session.state);
   }
 
-  /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
   private goHome(): void {
     this.sound.play('pause');
     this.asking = this.askedInPlay = false;
+    this.toFirst();
+  }
+
+  /** 멈춘 판은 그대로 두고, 이긴 판은 다음 스테이지로, 진 판은 그 스테이지의 처음으로 돌려놓는다. */
+  private toFirst(): void {
     if (this.daily) {
       this.daily = null;
       this.enter(this.session.state);
@@ -521,10 +528,7 @@ export class App {
       this.frameId = null;
       const now = performance.now();
       const opening = this.opening?.look(now, this.renderer.logoSettled, this.ready) ?? null;
-      if (this.opening && !opening) {
-        this.opening = null;
-        if (this.session.state === GameStateType.PLAY) this.timer.start();
-      }
+      if (!opening) this.opening = null;
       this.display.surround(surroundOf(opening));
       const moving = this.fx.update(now);
       const game = this.session.model;

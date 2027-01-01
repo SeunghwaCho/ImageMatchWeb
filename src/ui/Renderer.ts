@@ -13,7 +13,7 @@ import { FaceArt } from '../character/FaceArt';
 import { Mood, Roster, pickedOne } from '../character/roster';
 import { Records } from '../game/Records';
 import { boardNote } from '../game/levels';
-import { FILL, FOOT, OpeningLook, openingLogo, popOf, scatter } from './Opening';
+import { FOOT, OpeningLook, ground, openingLogo, popOf, scatter } from './Opening';
 import { StageScreen } from './StageScreen';
 import { Button, Layout, Rect, computeLayout, menuHead, menuPicture, playFace } from './Layout';
 import { FELT, FELT_DEEP, GOLD, INK, IVORY, RED, SOFT, TRACK, paintIcon, paintKey, paintStar, roundRect, write } from './paint';
@@ -22,7 +22,7 @@ const RAINBOW = ['#ff3b3b', '#ff8c00', '#ffd700', '#2ecc71', '#00ced1', '#1e90ff
 /** 로고 뒤에 놓는 패. 사진과 이름 타일은 빼고, 새로 그린 타일만 쓴다. */
 const WALLPAPER = PLAIN_TILES.filter(t => !OLD_ART.includes(t));
 /** 다 놓인 패의 진하기. 더 진하면 로고의 글자가 묻힌다. */
-const WALLPAPER_MOST = 0.6;
+const WALLPAPER_MOST = 0.45;
 const number = (n: number): string => n.toLocaleString('en-US');
 
 export interface RenderState {
@@ -449,11 +449,11 @@ export class Renderer {
   }
 
   /** 켤 때의 로고. 넘어가는 동안에는 이미 그린 다음 화면 위에 겹쳐 걷힌다. */
-  private drawOpening({ logo: shown, rise, leave }: OpeningLook, rs: RenderState): void {
+  private drawOpening({ logo: shown, rise, green, leave }: OpeningLook, rs: RenderState): void {
     const { ctx, width, height, logo } = this, rest = 1 - leave;
     ctx.save();
     ctx.globalAlpha = rest;
-    ctx.fillStyle = FELT;
+    ctx.fillStyle = ground(green);
     ctx.fillRect(0, 0, width, height);
     if (!shown) {
       ctx.restore();
@@ -462,8 +462,8 @@ export class Renderer {
     if (rise > 0) this.drawWallpaper(rise, rest * WALLPAPER_MOST);
     ctx.globalAlpha = rest;
     const mist = ctx.createLinearGradient(0, height - FOOT * 1.6, 0, height - FOOT * 0.8);
-    mist.addColorStop(0, 'rgba(34, 117, 97, 0)');
-    mist.addColorStop(1, FELT);
+    mist.addColorStop(0, ground(green, 0));
+    mist.addColorStop(1, ground(green));
     ctx.fillStyle = mist;
     ctx.fillRect(0, height - FOOT * 1.6, width, FOOT * 1.6);
     write(ctx, `chobocho.com  ·  버전 ${BoardProfile.versionName}`, width / 2, height - FOOT / 2, Math.max(13, Math.min(18, Math.min(width, height) / 42)), IVORY, 'center', 500, width - 24);
@@ -484,9 +484,9 @@ export class Renderer {
   private drawWallpaper(rise: number, alpha: number): void {
     const { ctx, width, height } = this;
     const s = Math.max(40, Math.min(width, height) / 7), step = s * 1.08;
-    const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), all = cols * rows, count = Math.round(all * FILL);
-    if (this.order.length !== all) this.order = scatter(all);
-    this.order.slice(0, count).forEach((place, nth) => {
+    const cols = Math.ceil(width / step) + 1, rows = Math.ceil((height + s * 0.3) / step), count = cols * rows;
+    if (this.order.length !== count) this.order = scatter(count);
+    this.order.forEach((place, nth) => {
       const pop = popOf(rise, nth, count);
       if (pop === 0) return;
       const col = place % cols, row = Math.floor(place / cols), size = s * (0.7 + 0.3 * pop), gap = (s - size) / 2;
