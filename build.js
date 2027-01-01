@@ -15,6 +15,7 @@ const modules = [
   'game/Mahjong.js',
   'game/index.js',
   'storage/GameStorage.js',
+  'storage/SaveKeeper.js',
   'storage/index.js',
   'ui/AssetGenerator.js',
   'ui/Renderer.js',

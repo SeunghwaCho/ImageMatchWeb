@@ -59,6 +59,22 @@ export class GameStorage {
     });
   }
 
+  /** Copy the current record under another id, in one transaction. The original stays. */
+  async backup(): Promise<void> {
+    if (!this.db) await this.open();
+    return new Promise((resolve, reject) => {
+      const store = this.db!.transaction(this.storeName, 'readwrite').objectStore(this.storeName);
+      const read = store.get('current');
+      read.onerror = () => reject(read.error);
+      read.onsuccess = () => {
+        if (!read.result) { resolve(); return; }
+        const write = store.put({ ...read.result, id: `backup-${Date.now()}` });
+        write.onsuccess = () => resolve();
+        write.onerror = () => reject(write.error);
+      };
+    });
+  }
+
   async clear(): Promise<void> {
     if (!this.db) await this.open();
     return new Promise((resolve, reject) => {

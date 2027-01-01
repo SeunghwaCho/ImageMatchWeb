@@ -6,16 +6,16 @@ import { Renderer, RenderState, MatchAnimationData } from './ui/Renderer';
 import { AssetGenerator } from './ui/AssetGenerator';
 import { InputHandler, GameCommand } from './ui/InputHandler';
 import { GameStorage } from './storage/GameStorage';
+import { SaveKeeper } from './storage/SaveKeeper';
 import { SoundManager } from './audio/SoundManager';
 
 export class App {
   private game: Mahjong;
   private renderer: Renderer;
   private inputHandler: InputHandler;
-  private storage: GameStorage;
+  private saves: SaveKeeper;
   private timerInterval: number | null = null;
   private animationFrameId: number | null = null;
-  private hasSaved: boolean = false;
   private animating: boolean = false;
   private matchAnimation: MatchAnimationData | null = null;
   private matchAnimRafId: number | null = null;
@@ -26,9 +26,10 @@ export class App {
     this.canvas = canvas;
     this.game = new Mahjong();
     this.renderer = new Renderer(canvas);
-    this.storage = new GameStorage();
+    this.saves = new SaveKeeper(new GameStorage());
     this.sound = new SoundManager();
     this.inputHandler = new InputHandler(canvas, (cmd) => this.handleCommand(cmd));
+    this.inputHandler.setBlocked(true); // until the saved game is restored
 
     window.addEventListener('resize', () => {
       this.renderer.resize();
@@ -60,13 +61,6 @@ export class App {
   }
 
   private async init(): Promise<void> {
-    try {
-      await this.storage.open();
-      this.hasSaved = await this.storage.hasSavedGame();
-    } catch {
-      this.hasSaved = false;
-    }
-
     // Load image assets and recreate renderer with them
     try {
       const assets = new AssetGenerator(50);
@@ -76,21 +70,8 @@ export class App {
       // Keep the default renderer with fallback assets
     }
 
-    // Auto-load saved game if exists
-    if (this.hasSaved) {
-      try {
-        await this.loadGame();
-        return;
-      } catch {
-        // Saved data corrupted or incompatible - start fresh
-        this.hasSaved = false;
-        this.clearSave();
-      }
-    }
-
-    // Sync InputHandler state with game state so buttons work immediately
-    this.inputHandler.setCurrentState(this.game.getState());
-    this.render();
+    await this.loadGame();
+    this.inputHandler.setBlocked(false);
   }
 
   private handleCommand(cmd: GameCommand): void {
@@ -140,14 +121,14 @@ export class App {
         this.sound.playClick();
         this.stopTimer();
         this.game.newGame();
-        this.clearSave();
+        this.saveGame();
         break;
 
       case 'TRY_AGAIN':
         this.sound.playClick();
         this.stopTimer();
         this.game.tryAgain();
-        this.clearSave();
+        this.saveGame();
         break;
 
       case 'WIN_CONTINUE':
@@ -160,7 +141,7 @@ export class App {
         this.sound.playClick();
         this.stopTimer();
         this.game.challengeNextStage();
-        this.clearSave();
+        this.saveGame();
         break;
 
       case 'RESUME_SAVED':
@@ -187,7 +168,7 @@ export class App {
           this.sound.playGameOver();
           this.game.gameoverState();
           this.stopTimer();
-          this.clearSave();
+          this.saveGame();
         } else {
           const time = this.game.getTime();
           if (time > 0 && time <= 5) {
@@ -279,40 +260,25 @@ export class App {
 
   private async saveGame(): Promise<void> {
     try {
-      const data = this.game.toJSON();
-      await this.storage.save(data);
-      this.hasSaved = true;
+      await this.saves.save(this.game.toJSON());
     } catch (e) {
       console.error('Failed to save game:', e);
     }
   }
 
   private async loadGame(): Promise<void> {
-    try {
-      const data = await this.storage.load();
-      if (data) {
-        this.game.fromJSON(data);
-        this.inputHandler.setCurrentState(this.game.getState());
-        if (this.game.isPlayState()) {
-          this.startTimer();
-        }
-        this.render();
-        return;
-      }
-    } catch (e) {
-      console.error('Failed to load game:', e);
+    const result = await this.saves.restore((data) => {
+      const game = new Mahjong();
+      game.fromJSON(data); // on a throw the current game stays untouched
+      this.game = game;
+    });
+    if (result === 'unreadable' || result === 'unavailable') {
+      console.error('Failed to load game:', result);
     }
-    // Fallback: render current state if load failed or no data
+    if (this.game.isPlayState()) {
+      this.startTimer();
+    }
     this.inputHandler.setCurrentState(this.game.getState());
     this.render();
-  }
-
-  private async clearSave(): Promise<void> {
-    try {
-      await this.storage.clear();
-      this.hasSaved = false;
-    } catch (e) {
-      console.error('Failed to clear save:', e);
-    }
   }
 }
