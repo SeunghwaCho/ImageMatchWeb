@@ -1566,7 +1566,7 @@ __modules['game/BoardProfile'] = function(exports) {
 // 게임의 상수. 화면의 크기와 자리는 ui/Layout.ts 에 있다.
 // 타일 번호는 저장된 판에 그대로 들어간다: 이미 있는 번호의 뜻을 바꾸지 않는다.
 const BoardProfile = {
-    versionName: '1.2.4',
+    versionName: '1.2.5',
     boardWidth: 8,
     boardHeight: 12,
     /** 한 판에 쓰는 타일의 가짓수. 저장에도 들어간다. */
